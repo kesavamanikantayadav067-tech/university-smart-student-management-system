@@ -29,7 +29,10 @@ export async function GET(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const filePath = path.join(process.cwd(), ".uploads", record.storedName);
+  const baseDir = process.env.VERCEL
+    ? path.join("/tmp", "vanguard-uploads")
+    : path.join(process.cwd(), ".uploads");
+  const filePath = path.join(baseDir, record.storedName);
   try {
     const data = await fs.readFile(filePath);
     return new NextResponse(data, {

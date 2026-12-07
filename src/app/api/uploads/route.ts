@@ -40,7 +40,9 @@ export async function POST(req: NextRequest) {
 
   const ext = path.extname(file.name).replace(/[^a-zA-Z0-9.]/g, "") || ".bin";
   const storedName = `${crypto.randomUUID()}${ext}`;
-  const uploadDir = path.join(process.cwd(), ".uploads");
+  const uploadDir = process.env.VERCEL
+    ? path.join("/tmp", "vanguard-uploads")
+    : path.join(process.cwd(), ".uploads");
   await fs.mkdir(uploadDir, { recursive: true });
 
   const buffer = Buffer.from(await file.arrayBuffer());
