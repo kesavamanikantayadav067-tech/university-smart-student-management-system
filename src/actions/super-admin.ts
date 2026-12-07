@@ -2,281 +2,417 @@
 
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z, ZodError } from "zod";
 import {
   AlertSeverity,
   AnnouncementPriority,
+  Prisma,
   Role,
   TicketStatus,
   UniversityStatus,
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { assertSuperAdminAction } from "@/lib/rbac";
-import { logAudit } from "@/lib/audit";
 import { NotificationService } from "@/lib/notifications";
 import { provisionApprovedUniversityDefaults } from "@/lib/tenant-seed";
 import { recordSecurityAlert, slugifyCode, validateStrongPassword } from "@/lib/security";
 
+export type ActionResult<T = undefined> =
+  | { ok: true; data: T }
+  | { ok: false; error: string };
+
+function formatActionError(err: unknown): string {
+  if (err instanceof ZodError) {
+    return err.issues
+      .map((issue) => (issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message))
+      .join(" • ");
+  }
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === "P2002") {
+      return "A record with this unique code or email already exists.";
+    }
+    if (err.code === "P2003") {
+      return "Referenced administrator or university record could not be verified. Please refresh or sign in again.";
+    }
+    if (err.code === "P2025") {
+      return "Target university or record was not found.";
+    }
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return "An unexpected error occurred while processing the request.";
+}
+
 const addUniversitySchema = z.object({
-  name: z.string().min(3),
-  shortName: z.string().min(2),
-  code: z.string().min(3).max(20),
-  email: z.string().email(),
-  phone: z.string().min(8),
-  address: z.string().min(5),
-  city: z.string().min(2),
-  state: z.string().min(2),
-  website: z.string().optional(),
-  registrarName: z.string().min(2),
-  accreditation: z.string().optional(),
+  name: z.string().trim().min(3, "University full name must be at least 3 characters."),
+  shortName: z.string().trim().min(2, "Short name must be at least 2 characters."),
+  code: z.string().trim().min(3, "University code must be at least 3 characters.").max(20, "University code cannot exceed 20 characters."),
+  email: z.string().trim().email("Enter a valid official university email address."),
+  phone: z.string().trim().min(8, "Enter a valid university phone number (min 8 digits).").max(24),
+  address: z.string().trim().min(5, "Complete campus address is required (min 5 characters)."),
+  city: z.string().trim().min(2, "City is required."),
+  state: z.string().trim().min(2, "State / Province is required."),
+  website: z.string().trim().optional(),
+  registrarName: z.string().trim().min(2, "Registrar / Head name is required."),
+  accreditation: z.string().trim().optional(),
   subscriptionPlan: z.string().default("INSTITUTIONAL"),
-  adminName: z.string().min(2),
-  adminEmail: z.string().email(),
-  adminPassword: z.string().min(8),
+  adminName: z.string().trim().min(2, "University Administrator full name is required."),
+  adminEmail: z.string().trim().email("Enter a valid University Administrator email address."),
+  adminPassword: z.string().min(8, "Administrator password must be at least 8 characters."),
 });
 
-export async function addUniversityAction(input: z.infer<typeof addUniversitySchema>) {
-  const actor = await assertSuperAdminAction();
-  const parsed = addUniversitySchema.parse(input);
-  const pwdErr = validateStrongPassword(parsed.adminPassword);
-  if (pwdErr) throw new Error(pwdErr);
+export async function addUniversityAction(
+  input: z.infer<typeof addUniversitySchema>
+): Promise<ActionResult<{ id: string; code: string; slug: string; name: string; adminEmail: string }>> {
+  try {
+    const actor = await assertSuperAdminAction();
+    const parsed = addUniversitySchema.parse(input);
 
-  const code = slugifyCode(parsed.code);
-  const slug = code.toLowerCase();
-  const adminEmail = parsed.adminEmail.toLowerCase().trim();
+    const pwdErr = validateStrongPassword(parsed.adminPassword);
+    if (pwdErr) return { ok: false, error: pwdErr };
 
-  const [existingUni, existingUser] = await Promise.all([
-    prisma.university.findFirst({ where: { OR: [{ code }, { slug }] } }),
-    prisma.user.findUnique({ where: { email: adminEmail } }),
-  ]);
-  if (existingUni) throw new Error(`University code ${code} already exists.`);
-  if (existingUser) throw new Error(`Admin email ${adminEmail} is already registered.`);
+    const code = slugifyCode(parsed.code);
+    if (code.length < 3) {
+      return { ok: false, error: "University code must contain at least 3 letters or numbers." };
+    }
+    const slug = code.toLowerCase();
+    const uniEmail = parsed.email.toLowerCase();
+    const adminEmail = parsed.adminEmail.toLowerCase();
 
-  const passwordHash = await bcrypt.hash(parsed.adminPassword, 12);
+    const passwordHash = await bcrypt.hash(parsed.adminPassword, 12);
 
-  const result = await prisma.$transaction(async (tx) => {
-    const uni = await tx.university.create({
-      data: {
-        name: parsed.name.trim(),
-        shortName: parsed.shortName.trim(),
-        code,
-        slug,
-        email: parsed.email.toLowerCase().trim(),
-        phone: parsed.phone.trim(),
-        address: parsed.address.trim(),
-        city: parsed.city.trim(),
-        state: parsed.state.trim(),
-        website: parsed.website?.trim() || "",
-        registrarName: parsed.registrarName.trim(),
-        accreditation: parsed.accreditation?.trim() || "UGC Recognized",
-        subscriptionPlan: parsed.subscriptionPlan,
-        status: UniversityStatus.ACTIVE,
-        approvedAt: new Date(),
-        approvedById: actor.id,
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      const [existingByCode, existingByUniEmail, existingUser] = await Promise.all([
+        tx.university.findFirst({ where: { OR: [{ code }, { slug }] }, select: { id: true, code: true } }),
+        tx.university.findFirst({
+          where: { email: { equals: uniEmail, mode: "insensitive" }, deletedAt: null },
+          select: { id: true, email: true },
+        }),
+        tx.user.findUnique({ where: { email: adminEmail }, select: { id: true, email: true } }),
+      ]);
+
+      if (existingByCode) {
+        throw new Error(`University code ${code} already exists.`);
+      }
+      if (existingByUniEmail) {
+        throw new Error(`A university with official email ${uniEmail} already exists.`);
+      }
+      if (existingUser) {
+        throw new Error(`Administrator email ${adminEmail} is already registered.`);
+      }
+
+      // Create university initially as PENDING, then activate only after admin & defaults succeed
+      const createdUni = await tx.university.create({
+        data: {
+          name: parsed.name,
+          shortName: parsed.shortName,
+          code,
+          slug,
+          email: uniEmail,
+          phone: parsed.phone,
+          address: parsed.address,
+          city: parsed.city,
+          state: parsed.state,
+          website: parsed.website || "",
+          registrarName: parsed.registrarName,
+          accreditation: parsed.accreditation || "UGC Recognized",
+          subscriptionPlan: parsed.subscriptionPlan,
+          status: UniversityStatus.PENDING,
+        },
+      });
+
+      const admin = await tx.user.create({
+        data: {
+          universityId: createdUni.id,
+          name: parsed.adminName,
+          email: adminEmail,
+          phone: parsed.phone,
+          passwordHash,
+          role: Role.COLLEGE_ADMIN,
+          isActive: true,
+          emailVerified: new Date(),
+          consentGivenAt: new Date(),
+          privacyPolicyVersion: "2026.1",
+        },
+      });
+
+      await provisionApprovedUniversityDefaults(tx, createdUni);
+
+      const activatedUni = await tx.university.update({
+        where: { id: createdUni.id },
+        data: {
+          status: UniversityStatus.ACTIVE,
+          approvedAt: new Date(),
+          approvedById: actor.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          universityId: activatedUni.id,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "UNIVERSITY_ADDED",
+          entityType: "University",
+          entityId: activatedUni.id,
+          detailsJson: { code: activatedUni.code, adminEmail: admin.email },
+          ipAddress: "internal",
+        },
+      });
+
+      return { uni: activatedUni, admin };
     });
 
-    const admin = await tx.user.create({
+    revalidatePath("/super-admin");
+    revalidatePath("/universities");
+    revalidatePath("/login");
+    return {
+      ok: true,
       data: {
-        universityId: uni.id,
-        name: parsed.adminName.trim(),
-        email: adminEmail,
-        phone: parsed.phone.trim(),
-        passwordHash,
-        role: Role.COLLEGE_ADMIN,
-        isActive: true,
-        emailVerified: new Date(),
-        consentGivenAt: new Date(),
-        privacyPolicyVersion: "2026.1",
+        id: result.uni.id,
+        code: result.uni.code,
+        slug: result.uni.slug,
+        name: result.uni.name,
+        adminEmail: result.admin.email,
       },
-    });
-
-    await provisionApprovedUniversityDefaults(tx, uni);
-    return { uni, admin };
-  });
-
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "UNIVERSITY_ADDED",
-    entityType: "University",
-    entityId: result.uni.id,
-    details: { code: result.uni.code, adminEmail: result.admin.email },
-  });
-
-  revalidatePath("/super-admin");
-  return result.uni;
+    };
+  } catch (err) {
+    console.error("[addUniversityAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function reviewUniversityRegistrationAction(input: {
   universityId: string;
   decision: "APPROVE" | "REJECT";
   reason?: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  const uni = await prisma.university.findUnique({
-    where: { id: input.universityId },
-    include: { users: { where: { role: Role.COLLEGE_ADMIN } } },
-  });
-  if (!uni) throw new Error("University not found.");
-
-  if (input.decision === "APPROVE") {
-    await prisma.$transaction(async (tx) => {
-      await tx.university.update({
-        where: { id: uni.id },
-        data: {
-          status: UniversityStatus.ACTIVE,
-          approvedAt: new Date(),
-          approvedById: actor.id,
-          rejectedReason: null,
-        },
-      });
-      await tx.user.updateMany({
-        where: { universityId: uni.id, role: Role.COLLEGE_ADMIN },
-        data: { isActive: true, emailVerified: new Date() },
-      });
-      await provisionApprovedUniversityDefaults(tx, uni);
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    const uni = await prisma.university.findUnique({
+      where: { id: input.universityId },
+      include: { users: { where: { role: Role.COLLEGE_ADMIN } } },
     });
+    if (!uni) return { ok: false, error: "University not found." };
 
-    for (const admin of uni.users) {
-      await NotificationService.sendEmail({
-        universityId: uni.id,
-        eventType: "UNIVERSITY_APPROVED",
-        recipientName: admin.name,
-        recipientEmail: admin.email,
-        subject: `Approved: ${uni.name} (${uni.code}) Environment Ready`,
-        body: `Your university has been approved. Sign in at /u/${uni.slug}/login using University Code ${uni.code}.`,
-        payload: { universityCode: uni.code, status: "ACTIVE" },
+    if (input.decision === "APPROVE") {
+      await prisma.$transaction(async (tx) => {
+        await provisionApprovedUniversityDefaults(tx, uni);
+        await tx.user.updateMany({
+          where: { universityId: uni.id, role: Role.COLLEGE_ADMIN },
+          data: { isActive: true, emailVerified: new Date() },
+        });
+        await tx.university.update({
+          where: { id: uni.id },
+          data: {
+            status: UniversityStatus.ACTIVE,
+            approvedAt: new Date(),
+            approvedById: actor.id,
+            rejectedReason: null,
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            universityId: uni.id,
+            actorId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: "UNIVERSITY_APPROVED",
+            entityType: "University",
+            entityId: uni.id,
+            detailsJson: { code: uni.code },
+            ipAddress: "internal",
+          },
+        });
+      });
+
+      for (const admin of uni.users) {
+        await NotificationService.sendEmail({
+          universityId: uni.id,
+          eventType: "UNIVERSITY_APPROVED",
+          recipientName: admin.name,
+          recipientEmail: admin.email,
+          subject: `Approved: ${uni.name} (${uni.code}) Environment Ready`,
+          body: `Your university has been approved. Sign in at /u/${uni.slug}/login using University Code ${uni.code}.`,
+          payload: { universityCode: uni.code, status: "ACTIVE" },
+        }).catch(() => {});
+      }
+    } else {
+      if (!input.reason?.trim()) {
+        return { ok: false, error: "Rejection reason is required." };
+      }
+      await prisma.$transaction(async (tx) => {
+        await tx.university.update({
+          where: { id: uni.id },
+          data: {
+            status: UniversityStatus.REJECTED,
+            rejectedReason: input.reason!.trim(),
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            universityId: uni.id,
+            actorId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: "UNIVERSITY_REJECTED",
+            entityType: "University",
+            entityId: uni.id,
+            detailsJson: { code: uni.code, reason: input.reason!.trim() },
+            ipAddress: "internal",
+          },
+        });
       });
     }
-  } else {
-    if (!input.reason?.trim()) throw new Error("Rejection reason is required.");
-    await prisma.university.update({
-      where: { id: uni.id },
-      data: {
-        status: UniversityStatus.REJECTED,
-        rejectedReason: input.reason.trim(),
-      },
-    });
+
+    revalidatePath("/super-admin");
+    revalidatePath("/universities");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[reviewUniversityRegistrationAction]", err);
+    return { ok: false, error: formatActionError(err) };
   }
-
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: input.decision === "APPROVE" ? "UNIVERSITY_APPROVED" : "UNIVERSITY_REJECTED",
-    entityType: "University",
-    entityId: uni.id,
-    details: { code: uni.code, reason: input.reason ?? null },
-  });
-
-  revalidatePath("/super-admin");
 }
 
 export async function toggleUniversityStatusAction(input: {
   universityId: string;
   suspend: boolean;
   reason?: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
-  if (!uni || uni.deletedAt) throw new Error("University not found.");
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
+    if (!uni || uni.deletedAt) return { ok: false, error: "University not found." };
 
-  if (input.suspend && !input.reason?.trim()) {
-    throw new Error("A suspension reason must be recorded.");
+    if (input.suspend && !input.reason?.trim()) {
+      return { ok: false, error: "A suspension reason must be recorded." };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.university.update({
+        where: { id: uni.id },
+        data: {
+          status: input.suspend ? UniversityStatus.SUSPENDED : UniversityStatus.ACTIVE,
+          suspendedReason: input.suspend ? input.reason!.trim() : null,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          universityId: uni.id,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: input.suspend ? "UNIVERSITY_SUSPENDED" : "UNIVERSITY_REACTIVATED",
+          entityType: "University",
+          entityId: uni.id,
+          detailsJson: { code: uni.code, reason: input.reason ?? null },
+          ipAddress: "internal",
+        },
+      });
+    });
+
+    revalidatePath("/super-admin");
+    revalidatePath("/universities");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[toggleUniversityStatusAction]", err);
+    return { ok: false, error: formatActionError(err) };
   }
-
-  await prisma.university.update({
-    where: { id: uni.id },
-    data: {
-      status: input.suspend ? UniversityStatus.SUSPENDED : UniversityStatus.ACTIVE,
-      suspendedReason: input.suspend ? input.reason!.trim() : null,
-    },
-  });
-
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: input.suspend ? "UNIVERSITY_SUSPENDED" : "UNIVERSITY_REACTIVATED",
-    entityType: "University",
-    entityId: uni.id,
-    details: { code: uni.code, reason: input.reason ?? null },
-  });
-
-  revalidatePath("/super-admin");
 }
 
 export async function deleteUniversityAction(input: {
   universityId: string;
   confirmCode: string;
   reason: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  if (!input.reason.trim() || input.reason.trim().length < 5) {
-    throw new Error("Please record a detailed audit reason before deleting a university.");
-  }
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    if (!input.reason.trim() || input.reason.trim().length < 5) {
+      return { ok: false, error: "Please record a detailed audit reason before deleting a university." };
+    }
 
-  const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
-  if (!uni) throw new Error("University not found.");
-  if (uni.code.toUpperCase() !== input.confirmCode.trim().toUpperCase()) {
-    throw new Error(`Confirmation code mismatch. Type "${uni.code}" exactly to confirm deletion.`);
-  }
+    const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
+    if (!uni) return { ok: false, error: "University not found." };
+    if (uni.code.toUpperCase() !== input.confirmCode.trim().toUpperCase()) {
+      return { ok: false, error: `Confirmation code mismatch. Type "${uni.code}" exactly to confirm deletion.` };
+    }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.university.update({
-      where: { id: uni.id },
-      data: {
-        status: UniversityStatus.DELETED,
-        deletedAt: new Date(),
-        deletionReason: input.reason.trim(),
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.university.update({
+        where: { id: uni.id },
+        data: {
+          status: UniversityStatus.DELETED,
+          deletedAt: new Date(),
+          deletionReason: input.reason.trim(),
+        },
+      });
+      await tx.user.updateMany({
+        where: { universityId: uni.id },
+        data: { isActive: false },
+      });
+      await tx.auditLog.create({
+        data: {
+          universityId: uni.id,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "UNIVERSITY_DELETED",
+          entityType: "University",
+          entityId: uni.id,
+          detailsJson: { code: uni.code, name: uni.name, reason: input.reason.trim() },
+          ipAddress: "internal",
+        },
+      });
     });
-    await tx.user.updateMany({
-      where: { universityId: uni.id },
-      data: { isActive: false },
-    });
-  });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "UNIVERSITY_DELETED",
-    entityType: "University",
-    entityId: uni.id,
-    details: { code: uni.code, name: uni.name, reason: input.reason.trim() },
-  });
-
-  revalidatePath("/super-admin");
+    revalidatePath("/super-admin");
+    revalidatePath("/universities");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[deleteUniversityAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function updateUniversitySubscriptionAction(input: {
   universityId: string;
   subscriptionPlan: string;
   subscriptionStatus: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  await prisma.university.update({
-    where: { id: input.universityId },
-    data: {
-      subscriptionPlan: input.subscriptionPlan,
-      subscriptionStatus: input.subscriptionStatus,
-    },
-  });
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      await tx.university.update({
+        where: { id: input.universityId },
+        data: {
+          subscriptionPlan: input.subscriptionPlan,
+          subscriptionStatus: input.subscriptionStatus,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          universityId: input.universityId,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "UNIVERSITY_SUBSCRIPTION_UPDATED",
+          entityType: "University",
+          entityId: input.universityId,
+          detailsJson: input as Prisma.InputJsonValue,
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "UNIVERSITY_SUBSCRIPTION_UPDATED",
-    entityType: "University",
-    entityId: input.universityId,
-    details: input,
-  });
-
-  revalidatePath("/super-admin");
+    revalidatePath("/super-admin");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[updateUniversitySubscriptionAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function createUniversityAdminAction(input: {
@@ -285,43 +421,65 @@ export async function createUniversityAdminAction(input: {
   email: string;
   phone?: string;
   password: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  const pwdErr = validateStrongPassword(input.password);
-  if (pwdErr) throw new Error(pwdErr);
+}): Promise<ActionResult<{ id: string; email: string }>> {
+  try {
+    const actor = await assertSuperAdminAction();
+    if (!input.universityId) {
+      return { ok: false, error: "Please select an active target university." };
+    }
+    const pwdErr = validateStrongPassword(input.password);
+    if (pwdErr) return { ok: false, error: pwdErr };
 
-  const email = input.email.toLowerCase().trim();
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) throw new Error("A user with this email already exists.");
+    const email = input.email.toLowerCase().trim();
+    const passwordHash = await bcrypt.hash(input.password, 12);
 
-  const passwordHash = await bcrypt.hash(input.password, 12);
-  const created = await prisma.user.create({
-    data: {
-      universityId: input.universityId,
-      name: input.name.trim(),
-      email,
-      phone: input.phone?.trim() || null,
-      passwordHash,
-      role: Role.COLLEGE_ADMIN,
-      isActive: true,
-      emailVerified: new Date(),
-      consentGivenAt: new Date(),
-      privacyPolicyVersion: "2026.1",
-    },
-  });
+    const created = await prisma.$transaction(async (tx) => {
+      const uni = await tx.university.findUnique({ where: { id: input.universityId } });
+      if (!uni || uni.deletedAt || uni.status !== UniversityStatus.ACTIVE) {
+        throw new Error("Target university must be ACTIVE to add an administrator.");
+      }
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "UNIVERSITY_ADMIN_CREATED",
-    entityType: "User",
-    entityId: created.id,
-    details: { universityId: input.universityId, email: created.email },
-  });
+      const existing = await tx.user.findUnique({ where: { email } });
+      if (existing) throw new Error("A user with this email already exists.");
 
-  revalidatePath("/super-admin");
-  return created;
+      const user = await tx.user.create({
+        data: {
+          universityId: uni.id,
+          name: input.name.trim(),
+          email,
+          phone: input.phone?.trim() || null,
+          passwordHash,
+          role: Role.COLLEGE_ADMIN,
+          isActive: true,
+          emailVerified: new Date(),
+          consentGivenAt: new Date(),
+          privacyPolicyVersion: "2026.1",
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          universityId: uni.id,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "UNIVERSITY_ADMIN_CREATED",
+          entityType: "User",
+          entityId: user.id,
+          detailsJson: { universityId: uni.id, email: user.email },
+          ipAddress: "internal",
+        },
+      });
+
+      return user;
+    });
+
+    revalidatePath("/super-admin");
+    return { ok: true, data: { id: created.id, email: created.email } };
+  } catch (err) {
+    console.error("[createUniversityAdminAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function updatePlatformSettingsAction(input: {
@@ -336,27 +494,38 @@ export async function updatePlatformSettingsAction(input: {
   allowUniversitySignup: boolean;
   maintenanceMode: boolean;
   dpdpNoticeText: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  const updated = await prisma.platformSetting.upsert({
-    where: { key: "DEFAULT" },
-    update: input,
-    create: { key: "DEFAULT", ...input },
-  });
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.platformSetting.upsert({
+        where: { key: "DEFAULT" },
+        update: input,
+        create: { key: "DEFAULT", ...input },
+      });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "PLATFORM_SETTINGS_UPDATED",
-    entityType: "PlatformSetting",
-    entityId: updated.id,
-    details: { platformName: input.platformName, maintenanceMode: input.maintenanceMode },
-  });
+      await tx.auditLog.create({
+        data: {
+          universityId: null,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "PLATFORM_SETTINGS_UPDATED",
+          entityType: "PlatformSetting",
+          entityId: updated.id,
+          detailsJson: { platformName: input.platformName, maintenanceMode: input.maintenanceMode },
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  revalidatePath("/super-admin");
-  revalidatePath("/");
-  return updated;
+    revalidatePath("/super-admin");
+    revalidatePath("/");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[updatePlatformSettingsAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function createPlatformAnnouncementAction(input: {
@@ -365,155 +534,221 @@ export async function createPlatformAnnouncementAction(input: {
   audience: string;
   priority: AnnouncementPriority;
   isPinned: boolean;
-}) {
-  const actor = await assertSuperAdminAction();
-  const created = await prisma.announcement.create({
-    data: {
-      universityId: null, // Platform-wide announcement
-      title: input.title.trim(),
-      content: input.content.trim(),
-      audience: input.audience,
-      priority: input.priority,
-      isPinned: input.isPinned,
-      authorId: actor.id,
-    },
-  });
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      const created = await tx.announcement.create({
+        data: {
+          universityId: null,
+          title: input.title.trim(),
+          content: input.content.trim(),
+          audience: input.audience,
+          priority: input.priority,
+          isPinned: input.isPinned,
+          authorId: actor.id,
+        },
+      });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "PLATFORM_ANNOUNCEMENT_CREATED",
-    entityType: "Announcement",
-    entityId: created.id,
-    details: { title: created.title, audience: created.audience },
-  });
+      await tx.auditLog.create({
+        data: {
+          universityId: null,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "PLATFORM_ANNOUNCEMENT_CREATED",
+          entityType: "Announcement",
+          entityId: created.id,
+          detailsJson: { title: created.title, audience: created.audience },
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  revalidatePath("/super-admin");
-  revalidatePath("/notices");
-  return created;
+    revalidatePath("/super-admin");
+    revalidatePath("/notices");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[createPlatformAnnouncementAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
-export async function resolveSecurityAlertAction(alertId: string) {
-  const actor = await assertSuperAdminAction();
-  await prisma.securityAlert.update({
-    where: { id: alertId },
-    data: {
-      resolved: true,
-      resolvedById: actor.id,
-      resolvedAt: new Date(),
-    },
-  });
+export async function resolveSecurityAlertAction(alertId: string): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      await tx.securityAlert.update({
+        where: { id: alertId },
+        data: {
+          resolved: true,
+          resolvedById: actor.id,
+          resolvedAt: new Date(),
+        },
+      });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "SECURITY_ALERT_RESOLVED",
-    entityType: "SecurityAlert",
-    entityId: alertId,
-    details: {},
-  });
+      await tx.auditLog.create({
+        data: {
+          universityId: null,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "SECURITY_ALERT_RESOLVED",
+          entityType: "SecurityAlert",
+          entityId: alertId,
+          detailsJson: {},
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  revalidatePath("/super-admin");
+    revalidatePath("/super-admin");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[resolveSecurityAlertAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function updateSupportRequestAction(input: {
   requestId: string;
   status: TicketStatus;
   resolution?: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  await prisma.supportRequest.update({
-    where: { id: input.requestId },
-    data: {
-      status: input.status,
-      resolution: input.resolution?.trim() || undefined,
-      resolvedById: input.status === TicketStatus.RESOLVED ? actor.id : undefined,
-    },
-  });
+}): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      await tx.supportRequest.update({
+        where: { id: input.requestId },
+        data: {
+          status: input.status,
+          resolution: input.resolution?.trim() || undefined,
+          resolvedById: input.status === TicketStatus.RESOLVED ? actor.id : undefined,
+        },
+      });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "SUPPORT_REQUEST_UPDATED",
-    entityType: "SupportRequest",
-    entityId: input.requestId,
-    details: { status: input.status },
-  });
+      await tx.auditLog.create({
+        data: {
+          universityId: null,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "SUPPORT_REQUEST_UPDATED",
+          entityType: "SupportRequest",
+          entityId: input.requestId,
+          detailsJson: { status: input.status },
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  revalidatePath("/super-admin");
+    revalidatePath("/super-admin");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[updateSupportRequestAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
 export async function startSupportAccessAction(input: {
   universityId: string;
   supportTicketNo?: string;
   reason: string;
-}) {
-  const actor = await assertSuperAdminAction();
-  if (!input.reason.trim() || input.reason.trim().length < 10) {
-    throw new Error("Audited support access requires a clear justification (at least 10 characters).");
-  }
+}): Promise<ActionResult<{ id: string }>> {
+  try {
+    const actor = await assertSuperAdminAction();
+    if (!input.universityId) {
+      return { ok: false, error: "Please select an active target university." };
+    }
+    if (!input.reason.trim() || input.reason.trim().length < 10) {
+      return { ok: false, error: "Audited support access requires a clear justification (at least 10 characters)." };
+    }
 
-  const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
-  if (!uni || uni.status !== UniversityStatus.ACTIVE) {
-    throw new Error("Target university must be ACTIVE to initiate support access.");
-  }
+    const uni = await prisma.university.findUnique({ where: { id: input.universityId } });
+    if (!uni || uni.status !== UniversityStatus.ACTIVE) {
+      return { ok: false, error: "Target university must be ACTIVE to initiate support access." };
+    }
 
-  const expiresAt = new Date(Date.now() + 30 * 60_000); // Strict 30-minute time-boxed session
-  const grant = await prisma.supportAccessGrant.create({
-    data: {
-      superAdminId: actor.id,
+    const expiresAt = new Date(Date.now() + 30 * 60_000);
+    const grant = await prisma.$transaction(async (tx) => {
+      const created = await tx.supportAccessGrant.create({
+        data: {
+          superAdminId: actor.id,
+          universityId: uni.id,
+          supportTicketNo: input.supportTicketNo?.trim() || null,
+          reason: input.reason.trim(),
+          expiresAt,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          universityId: uni.id,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "SUPPORT_ACCESS_GRANTED",
+          entityType: "SupportAccessGrant",
+          entityId: created.id,
+          detailsJson: {
+            universityCode: uni.code,
+            reason: input.reason.trim(),
+            expiresAt: expiresAt.toISOString(),
+          },
+          ipAddress: "internal",
+        },
+      });
+
+      return created;
+    });
+
+    await recordSecurityAlert({
       universityId: uni.id,
-      supportTicketNo: input.supportTicketNo?.trim() || null,
-      reason: input.reason.trim(),
-      expiresAt,
-    },
-  });
+      userId: actor.id,
+      email: actor.email,
+      severity: AlertSeverity.MEDIUM,
+      alertType: "SUPPORT_ACCESS",
+      description: `Audited 30-minute Super Admin support session started for ${uni.code}. Reason: ${input.reason.trim()}`,
+    });
 
-  await recordSecurityAlert({
-    universityId: uni.id,
-    userId: actor.id,
-    email: actor.email,
-    severity: AlertSeverity.MEDIUM,
-    alertType: "SUPPORT_ACCESS",
-    description: `Audited 30-minute Super Admin support session started for ${uni.code}. Reason: ${input.reason.trim()}`,
-  });
-
-  await logAudit({
-    universityId: uni.id,
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "SUPPORT_ACCESS_GRANTED",
-    entityType: "SupportAccessGrant",
-    entityId: grant.id,
-    details: { universityCode: uni.code, reason: input.reason.trim(), expiresAt: expiresAt.toISOString() },
-  });
-
-  revalidatePath("/super-admin");
-  revalidatePath("/dashboard");
-  return grant;
+    revalidatePath("/super-admin");
+    revalidatePath("/dashboard");
+    return { ok: true, data: { id: grant.id } };
+  } catch (err) {
+    console.error("[startSupportAccessAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }
 
-export async function revokeSupportAccessAction() {
-  const actor = await assertSuperAdminAction();
-  await prisma.supportAccessGrant.updateMany({
-    where: { superAdminId: actor.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
+export async function revokeSupportAccessAction(): Promise<ActionResult> {
+  try {
+    const actor = await assertSuperAdminAction();
+    await prisma.$transaction(async (tx) => {
+      await tx.supportAccessGrant.updateMany({
+        where: { superAdminId: actor.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
 
-  await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "SUPPORT_ACCESS_REVOKED",
-    entityType: "SupportAccessGrant",
-    entityId: actor.id,
-    details: {},
-  });
+      await tx.auditLog.create({
+        data: {
+          universityId: null,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: "SUPPORT_ACCESS_REVOKED",
+          entityType: "SupportAccessGrant",
+          entityId: actor.id,
+          detailsJson: {},
+          ipAddress: "internal",
+        },
+      });
+    });
 
-  revalidatePath("/super-admin");
-  revalidatePath("/dashboard");
+    revalidatePath("/super-admin");
+    revalidatePath("/dashboard");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    console.error("[revokeSupportAccessAction]", err);
+    return { ok: false, error: formatActionError(err) };
+  }
 }

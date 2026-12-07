@@ -140,26 +140,33 @@ export interface SuperAdminProps {
   };
 }
 
+const EMPTY_NEW_UNIVERSITY = {
+  name: "",
+  shortName: "",
+  code: "",
+  email: "",
+  phone: "",
+  address: "",
+  city: "",
+  state: "",
+  website: "",
+  registrarName: "",
+  accreditation: "UGC Recognized",
+  subscriptionPlan: "INSTITUTIONAL",
+  adminName: "",
+  adminEmail: "",
+  adminPassword: "",
+};
+
 export function SuperAdminClient(props: SuperAdminProps) {
   const router = useRouter();
   const [platformForm, setPlatformForm] = React.useState(props.platformSetting);
-  const [newUni, setNewUni] = React.useState({
-    name: "",
-    shortName: "",
-    code: "",
-    email: "",
-    phone: "",
-    address: "",
-    city: "",
-    state: "",
-    website: "",
-    registrarName: "",
-    accreditation: "UGC Recognized",
-    subscriptionPlan: "INSTITUTIONAL",
-    adminName: "",
-    adminEmail: "",
-    adminPassword: "",
-  });
+  const [newUni, setNewUni] = React.useState(EMPTY_NEW_UNIVERSITY);
+  const [creatingUni, setCreatingUni] = React.useState(false);
+  const [createUniError, setCreateUniError] = React.useState<string | null>(null);
+  const [creatingAdmin, setCreatingAdmin] = React.useState(false);
+  const [startingSupport, setStartingSupport] = React.useState(false);
+  const [busyActionId, setBusyActionId] = React.useState<string | null>(null);
   const [noticeForm, setNoticeForm] = React.useState({
     title: "",
     content: "",
@@ -223,7 +230,11 @@ export function SuperAdminClient(props: SuperAdminProps) {
               size="sm"
               variant="destructive"
               onClick={async () => {
-                await revokeSupportAccessAction();
+                const res = await revokeSupportAccessAction();
+                if (!res.ok) {
+                  toast.error(res.error);
+                  return;
+                }
                 toast.success("Support access session revoked.");
                 router.refresh();
               }}
@@ -332,11 +343,15 @@ export function SuperAdminClient(props: SuperAdminProps) {
                         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
                         defaultValue={u.subscriptionPlan}
                         onChange={async (e) => {
-                          await updateUniversitySubscriptionAction({
+                          const res = await updateUniversitySubscriptionAction({
                             universityId: u.id,
                             subscriptionPlan: e.target.value,
                             subscriptionStatus: u.subscriptionStatus,
                           });
+                          if (!res.ok) {
+                            toast.error(res.error);
+                            return;
+                          }
                           toast.success("Subscription updated.");
                           router.refresh();
                         }}
@@ -350,15 +365,21 @@ export function SuperAdminClient(props: SuperAdminProps) {
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={busyActionId === u.id}
                           onClick={async () => {
                             const reason = window.prompt(`Enter suspension reason for ${u.code}:`);
                             if (!reason) return;
+                            setBusyActionId(u.id);
                             try {
-                              await toggleUniversityStatusAction({ universityId: u.id, suspend: true, reason });
+                              const res = await toggleUniversityStatusAction({ universityId: u.id, suspend: true, reason });
+                              if (!res.ok) {
+                                toast.error(res.error);
+                                return;
+                              }
                               toast.success(`${u.code} suspended.`);
                               router.refresh();
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : "Failed");
+                            } finally {
+                              setBusyActionId(null);
                             }
                           }}
                         >
@@ -370,10 +391,20 @@ export function SuperAdminClient(props: SuperAdminProps) {
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={busyActionId === u.id}
                           onClick={async () => {
-                            await toggleUniversityStatusAction({ universityId: u.id, suspend: false });
-                            toast.success(`${u.code} reactivated.`);
-                            router.refresh();
+                            setBusyActionId(u.id);
+                            try {
+                              const res = await toggleUniversityStatusAction({ universityId: u.id, suspend: false });
+                              if (!res.ok) {
+                                toast.error(res.error);
+                                return;
+                              }
+                              toast.success(`${u.code} reactivated.`);
+                              router.refresh();
+                            } finally {
+                              setBusyActionId(null);
+                            }
                           }}
                         >
                           Reactivate
@@ -383,17 +414,23 @@ export function SuperAdminClient(props: SuperAdminProps) {
                       <Button
                         size="sm"
                         variant="destructive"
+                        disabled={busyActionId === u.id}
                         onClick={async () => {
                           const confirmCode = window.prompt(`Type "${u.code}" exactly to confirm audited deletion:`);
                           if (!confirmCode) return;
                           const reason = window.prompt("Enter mandatory audit reason for deleting this university:");
                           if (!reason) return;
+                          setBusyActionId(u.id);
                           try {
-                            await deleteUniversityAction({ universityId: u.id, confirmCode, reason });
+                            const res = await deleteUniversityAction({ universityId: u.id, confirmCode, reason });
+                            if (!res.ok) {
+                              toast.error(res.error);
+                              return;
+                            }
                             toast.success(`University ${u.code} archived & deleted from active tenants.`);
                             router.refresh();
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : "Deletion failed");
+                          } finally {
+                            setBusyActionId(null);
                           }
                         }}
                       >
@@ -428,10 +465,20 @@ export function SuperAdminClient(props: SuperAdminProps) {
                 <CardContent className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
+                    disabled={busyActionId === u.id}
                     onClick={async () => {
-                      await reviewUniversityRegistrationAction({ universityId: u.id, decision: "APPROVE" });
-                      toast.success(`Approved ${u.name}! Admin activated.`);
-                      router.refresh();
+                      setBusyActionId(u.id);
+                      try {
+                        const res = await reviewUniversityRegistrationAction({ universityId: u.id, decision: "APPROVE" });
+                        if (!res.ok) {
+                          toast.error(res.error);
+                          return;
+                        }
+                        toast.success(`Approved ${u.name}! Admin activated.`);
+                        router.refresh();
+                      } finally {
+                        setBusyActionId(null);
+                      }
                     }}
                   >
                     <CheckCircle2 className="h-4 w-4 mr-1.5" /> Approve &amp; Provision Environment
@@ -439,12 +486,22 @@ export function SuperAdminClient(props: SuperAdminProps) {
                   <Button
                     size="sm"
                     variant="destructive"
+                    disabled={busyActionId === u.id}
                     onClick={async () => {
                       const reason = window.prompt("Enter rejection reason:");
                       if (!reason) return;
-                      await reviewUniversityRegistrationAction({ universityId: u.id, decision: "REJECT", reason });
-                      toast.info(`Rejected ${u.code}.`);
-                      router.refresh();
+                      setBusyActionId(u.id);
+                      try {
+                        const res = await reviewUniversityRegistrationAction({ universityId: u.id, decision: "REJECT", reason });
+                        if (!res.ok) {
+                          toast.error(res.error);
+                          return;
+                        }
+                        toast.info(`Rejected ${u.code}.`);
+                        router.refresh();
+                      } finally {
+                        setBusyActionId(null);
+                      }
                     }}
                   >
                     <XCircle className="h-4 w-4 mr-1.5" /> Reject
@@ -467,30 +524,56 @@ export function SuperAdminClient(props: SuperAdminProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (creatingUni) return;
+                  setCreateUniError(null);
+                  setCreatingUni(true);
                   try {
-                    await addUniversityAction(newUni);
-                    toast.success(`University ${newUni.code} created & activated!`);
+                    const res = await addUniversityAction(newUni);
+                    if (!res.ok) {
+                      setCreateUniError(res.error);
+                      toast.error(res.error);
+                      return;
+                    }
+                    toast.success(`University ${res.data.code} created & activated! Login: /u/${res.data.slug}/login`);
+                    setNewUni(EMPTY_NEW_UNIVERSITY);
                     router.refresh();
                   } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Failed");
+                    const msg = err instanceof Error ? err.message : "Failed to create & activate university.";
+                    setCreateUniError(msg);
+                    toast.error(msg);
+                  } finally {
+                    setCreatingUni(false);
                   }
                 }}
                 className="grid gap-3 sm:grid-cols-2"
               >
-                <div className="sm:col-span-2"><Label>University Full Name</Label><Input required value={newUni.name} onChange={(e) => setNewUni({ ...newUni, name: e.target.value })} /></div>
-                <div><Label>Short Name</Label><Input required value={newUni.shortName} onChange={(e) => setNewUni({ ...newUni, shortName: e.target.value })} /></div>
-                <div><Label>Unique Code</Label><Input required className="font-mono uppercase" value={newUni.code} onChange={(e) => setNewUni({ ...newUni, code: e.target.value.toUpperCase() })} /></div>
+                {createUniError && (
+                  <div className="sm:col-span-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    {createUniError}
+                  </div>
+                )}
+                <div className="sm:col-span-2"><Label>University Full Name</Label><Input required minLength={3} value={newUni.name} onChange={(e) => setNewUni({ ...newUni, name: e.target.value })} /></div>
+                <div><Label>Short Name</Label><Input required minLength={2} value={newUni.shortName} onChange={(e) => setNewUni({ ...newUni, shortName: e.target.value })} /></div>
+                <div><Label>Unique Code</Label><Input required minLength={3} maxLength={20} className="font-mono uppercase" value={newUni.code} onChange={(e) => setNewUni({ ...newUni, code: e.target.value.toUpperCase() })} /></div>
                 <div><Label>Official Email</Label><Input type="email" required value={newUni.email} onChange={(e) => setNewUni({ ...newUni, email: e.target.value })} /></div>
-                <div><Label>Phone</Label><Input required value={newUni.phone} onChange={(e) => setNewUni({ ...newUni, phone: e.target.value })} /></div>
-                <div className="sm:col-span-2"><Label>Address</Label><Input required value={newUni.address} onChange={(e) => setNewUni({ ...newUni, address: e.target.value })} /></div>
-                <div><Label>City</Label><Input required value={newUni.city} onChange={(e) => setNewUni({ ...newUni, city: e.target.value })} /></div>
-                <div><Label>State</Label><Input required value={newUni.state} onChange={(e) => setNewUni({ ...newUni, state: e.target.value })} /></div>
-                <div><Label>Registrar Name</Label><Input required value={newUni.registrarName} onChange={(e) => setNewUni({ ...newUni, registrarName: e.target.value })} /></div>
+                <div><Label>Phone</Label><Input required minLength={8} value={newUni.phone} onChange={(e) => setNewUni({ ...newUni, phone: e.target.value })} /></div>
+                <div className="sm:col-span-2"><Label>Address</Label><Input required minLength={5} value={newUni.address} onChange={(e) => setNewUni({ ...newUni, address: e.target.value })} /></div>
+                <div><Label>City</Label><Input required minLength={2} value={newUni.city} onChange={(e) => setNewUni({ ...newUni, city: e.target.value })} /></div>
+                <div><Label>State</Label><Input required minLength={2} value={newUni.state} onChange={(e) => setNewUni({ ...newUni, state: e.target.value })} /></div>
+                <div><Label>Registrar Name</Label><Input required minLength={2} value={newUni.registrarName} onChange={(e) => setNewUni({ ...newUni, registrarName: e.target.value })} /></div>
                 <div><Label>Accreditation</Label><Input value={newUni.accreditation} onChange={(e) => setNewUni({ ...newUni, accreditation: e.target.value })} /></div>
-                <div><Label>Admin Name</Label><Input required value={newUni.adminName} onChange={(e) => setNewUni({ ...newUni, adminName: e.target.value })} /></div>
+                <div><Label>Admin Name</Label><Input required minLength={2} value={newUni.adminName} onChange={(e) => setNewUni({ ...newUni, adminName: e.target.value })} /></div>
                 <div><Label>Admin Email</Label><Input type="email" required value={newUni.adminEmail} onChange={(e) => setNewUni({ ...newUni, adminEmail: e.target.value })} /></div>
-                <div className="sm:col-span-2"><Label>Admin Strong Password</Label><Input type="password" required value={newUni.adminPassword} onChange={(e) => setNewUni({ ...newUni, adminPassword: e.target.value })} /></div>
-                <div className="sm:col-span-2"><Button type="submit" className="w-full">Create &amp; Activate University</Button></div>
+                <div className="sm:col-span-2">
+                  <Label>Admin Strong Password</Label>
+                  <Input type="password" required minLength={8} value={newUni.adminPassword} onChange={(e) => setNewUni({ ...newUni, adminPassword: e.target.value })} />
+                  <p className="text-[11px] text-muted-foreground mt-1">Min 8 characters with uppercase, lowercase, number, and special symbol.</p>
+                </div>
+                <div className="sm:col-span-2">
+                  <Button type="submit" disabled={creatingUni} className="w-full">
+                    {creatingUni ? "Creating & Activating..." : "Create & Activate University"}
+                  </Button>
+                </div>
               </form>
             </CardContent>
           </Card>
@@ -506,12 +589,19 @@ export function SuperAdminClient(props: SuperAdminProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (creatingAdmin) return;
+                  setCreatingAdmin(true);
                   try {
-                    await createUniversityAdminAction(adminInvite);
-                    toast.success("University Admin account created!");
+                    const res = await createUniversityAdminAction(adminInvite);
+                    if (!res.ok) {
+                      toast.error(res.error);
+                      return;
+                    }
+                    toast.success(`University Admin (${res.data.email}) created!`);
+                    setAdminInvite((prev) => ({ ...prev, name: "", email: "", phone: "", password: "" }));
                     router.refresh();
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Failed");
+                  } finally {
+                    setCreatingAdmin(false);
                   }
                 }}
                 className="space-y-3"
@@ -533,8 +623,10 @@ export function SuperAdminClient(props: SuperAdminProps) {
                 <div><Label>Admin Full Name</Label><Input required value={adminInvite.name} onChange={(e) => setAdminInvite({ ...adminInvite, name: e.target.value })} /></div>
                 <div><Label>Email</Label><Input type="email" required value={adminInvite.email} onChange={(e) => setAdminInvite({ ...adminInvite, email: e.target.value })} /></div>
                 <div><Label>Phone</Label><Input value={adminInvite.phone} onChange={(e) => setAdminInvite({ ...adminInvite, phone: e.target.value })} /></div>
-                <div><Label>Strong Password</Label><Input type="password" required value={adminInvite.password} onChange={(e) => setAdminInvite({ ...adminInvite, password: e.target.value })} /></div>
-                <Button type="submit" className="w-full">Create University Admin</Button>
+                <div><Label>Strong Password</Label><Input type="password" required minLength={8} value={adminInvite.password} onChange={(e) => setAdminInvite({ ...adminInvite, password: e.target.value })} /></div>
+                <Button type="submit" disabled={creatingAdmin} className="w-full">
+                  {creatingAdmin ? "Creating Admin..." : "Create University Admin"}
+                </Button>
               </form>
             </CardContent>
           </Card>
@@ -554,12 +646,18 @@ export function SuperAdminClient(props: SuperAdminProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (startingSupport) return;
+                  setStartingSupport(true);
                   try {
-                    await startSupportAccessAction(supportForm);
+                    const res = await startSupportAccessAction(supportForm);
+                    if (!res.ok) {
+                      toast.error(res.error);
+                      return;
+                    }
                     toast.success("Audited 30-minute support access grant started!");
                     router.refresh();
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Failed");
+                  } finally {
+                    setStartingSupport(false);
                   }
                 }}
                 className="space-y-3"
@@ -626,7 +724,11 @@ export function SuperAdminClient(props: SuperAdminProps) {
                         onClick={async () => {
                           const resolution = window.prompt("Resolution note:");
                           if (!resolution) return;
-                          await updateSupportRequestAction({ requestId: t.id, status: "RESOLVED", resolution });
+                          const res = await updateSupportRequestAction({ requestId: t.id, status: "RESOLVED", resolution });
+                          if (!res.ok) {
+                            toast.error(res.error);
+                            return;
+                          }
                           toast.success("Support request resolved.");
                           router.refresh();
                         }}
@@ -672,7 +774,11 @@ export function SuperAdminClient(props: SuperAdminProps) {
                         size="sm"
                         variant="outline"
                         onClick={async () => {
-                          await resolveSecurityAlertAction(a.id);
+                          const res = await resolveSecurityAlertAction(a.id);
+                          if (!res.ok) {
+                            toast.error(res.error);
+                            return;
+                          }
                           toast.success("Security alert resolved.");
                           router.refresh();
                         }}
@@ -698,7 +804,11 @@ export function SuperAdminClient(props: SuperAdminProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await createPlatformAnnouncementAction(noticeForm);
+                  const res = await createPlatformAnnouncementAction(noticeForm);
+                  if (!res.ok) {
+                    toast.error(res.error);
+                    return;
+                  }
                   toast.success("Platform announcement published!");
                   setNoticeForm({ title: "", content: "", audience: "ALL_UNIVERSITIES", priority: "NORMAL", isPinned: false });
                   router.refresh();
@@ -769,7 +879,11 @@ export function SuperAdminClient(props: SuperAdminProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await updatePlatformSettingsAction(platformForm);
+                  const res = await updatePlatformSettingsAction(platformForm);
+                  if (!res.ok) {
+                    toast.error(res.error);
+                    return;
+                  }
                   toast.success("Platform branding & settings updated!");
                   router.refresh();
                 }}

@@ -9,7 +9,7 @@ export default async function SessionExpiredPage({
   searchParams: Promise<{ callbackUrl?: string }>;
 }) {
   const { callbackUrl } = await searchParams;
-  const loginHref = callbackUrl ? `/login?callbackUrl=${encodeURIComponent(callbackUrl)}` : "/login";
+  const loginHref = callbackUrl ? `/login?force=1&callbackUrl=${encodeURIComponent(callbackUrl)}` : "/login?force=1";
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">

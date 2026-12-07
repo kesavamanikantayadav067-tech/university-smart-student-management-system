@@ -136,7 +136,14 @@ export async function requireUser() {
   if (!user) {
     redirect("/login");
   }
-  return user;
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { id: true, isActive: true, role: true, universityId: true, email: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    redirect("/session-expired");
+  }
+  return { ...user, email: dbUser.email, role: dbUser.role, universityId: dbUser.universityId };
 }
 
 export async function requireSuperAdmin() {
@@ -150,10 +157,17 @@ export async function requireSuperAdmin() {
 export async function assertSuperAdminAction() {
   const user = await getSessionUser();
   if (!user) throw new Error("Unauthorized: Please sign in.");
-  if (user.role !== "SUPER_ADMIN" || user.universityId !== null) {
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { id: true, email: true, role: true, universityId: true, isActive: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    throw new Error("Session expired or account inactive. Please sign in again.");
+  }
+  if (dbUser.role !== "SUPER_ADMIN" || dbUser.universityId !== null) {
     throw new Error("Forbidden: Platform Super Admin access required.");
   }
-  return user;
+  return { ...user, id: dbUser.id, email: dbUser.email, role: dbUser.role, universityId: dbUser.universityId };
 }
 
 /**
@@ -161,10 +175,18 @@ export async function assertSuperAdminAction() {
  * SupportAccessGrant for SUPER_ADMIN. Never trusts browser-supplied university IDs.
  */
 export async function resolveAuthorizedTenant(user: NonNullable<Awaited<ReturnType<typeof getSessionUser>>>) {
-  if (user.role === "SUPER_ADMIN") {
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { id: true, isActive: true, role: true, universityId: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    return null;
+  }
+
+  if (dbUser.role === "SUPER_ADMIN") {
     const activeGrant = await prisma.supportAccessGrant.findFirst({
       where: {
-        superAdminId: user.id,
+        superAdminId: dbUser.id,
         revokedAt: null,
         expiresAt: { gt: new Date() },
       },
@@ -180,10 +202,10 @@ export async function resolveAuthorizedTenant(user: NonNullable<Awaited<ReturnTy
     };
   }
 
-  if (!user.universityId) return null;
+  if (!dbUser.universityId) return null;
 
   const uni = await prisma.university.findUnique({
-    where: { id: user.universityId },
+    where: { id: dbUser.universityId },
     select: { status: true, deletedAt: true },
   });
   if (!uni || uni.deletedAt || uni.status !== UniversityStatus.ACTIVE) {
@@ -191,7 +213,7 @@ export async function resolveAuthorizedTenant(user: NonNullable<Awaited<ReturnTy
   }
 
   return {
-    universityId: user.universityId,
+    universityId: dbUser.universityId,
     isSupportAccess: false,
   };
 }
@@ -231,10 +253,17 @@ export async function assertRoleAction(allowedRoles: Role[]) {
   if (!session?.user) {
     throw new Error("Unauthorized: Please sign in.");
   }
-  if (!allowedRoles.includes(session.user.role)) {
+  const dbUser = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, email: true, role: true, universityId: true, isActive: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    throw new Error("Session expired or account inactive. Please sign in again.");
+  }
+  if (!allowedRoles.includes(dbUser.role)) {
     throw new Error("Forbidden: Insufficient permissions for this operation.");
   }
-  return session.user;
+  return { ...session.user, id: dbUser.id, email: dbUser.email, role: dbUser.role, universityId: dbUser.universityId };
 }
 
 export async function assertTenantAction(allowedRoles?: Role[]): Promise<TenantContext> {
@@ -242,7 +271,20 @@ export async function assertTenantAction(allowedRoles?: Role[]): Promise<TenantC
   if (!session?.user) {
     throw new Error("Unauthorized: Please sign in.");
   }
-  const user = session.user;
+  const dbUser = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, email: true, role: true, universityId: true, isActive: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    throw new Error("Session expired or account inactive. Please sign in again.");
+  }
+  const user = {
+    ...session.user,
+    id: dbUser.id,
+    email: dbUser.email,
+    role: dbUser.role,
+    universityId: dbUser.universityId,
+  };
 
   if (user.role === "SUPER_ADMIN") {
     const tenant = await resolveAuthorizedTenant(user);

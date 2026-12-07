@@ -40,7 +40,7 @@ export const proxy = auth((req) => {
     pathname.startsWith("/favicon.ico") ||
     PUBLIC_PREFIXES.some((p) => pathname.startsWith(p))
   ) {
-    if (pathname === "/login" && req.auth?.user) {
+    if (pathname === "/login" && req.auth?.user && !req.nextUrl.searchParams.has("force")) {
       return NextResponse.redirect(
         new URL(req.auth.user.role === "SUPER_ADMIN" ? "/super-admin" : "/dashboard", req.url)
       );

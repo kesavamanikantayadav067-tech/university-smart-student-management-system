@@ -131,8 +131,8 @@ export default async function SuperAdminPage() {
       supportRequests={supportRequests.map((s) => ({
         id: s.id,
         ticketNumber: s.ticketNumber,
-        universityCode: s.university.code,
-        submittedByEmail: s.submittedBy.email,
+        universityCode: s.university?.code ?? "N/A",
+        submittedByEmail: s.submittedBy?.email ?? "unknown",
         category: s.category,
         priority: s.priority,
         subject: s.subject,
@@ -161,7 +161,7 @@ export default async function SuperAdminPage() {
         createdAt: a.createdAt.toISOString(),
       }))}
       activeSupportGrant={
-        activeSupportGrant
+        activeSupportGrant && activeSupportGrant.university
           ? {
               id: activeSupportGrant.id,
               universityName: activeSupportGrant.university.name,

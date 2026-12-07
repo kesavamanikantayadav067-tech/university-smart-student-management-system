@@ -56,8 +56,32 @@ export async function POST(req: NextRequest) {
 
   const contextSummary = `University: ${uniLabel}. Role: ${session.user.role}. Total scoped students: ${students.length}. At-risk count (<75% attendance or backlogs or CGPA<7): ${atRisk.length}. Sample at-risk: ${JSON.stringify(atRisk.slice(0, 5))}`;
 
+  const ollamaUrl = process.env.OLLAMA_BASE_URL;
+  const ollamaModel = process.env.OLLAMA_MODEL || "llama3.2";
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
+
+  if (ollamaUrl) {
+    try {
+      const res = await fetch(`${ollamaUrl.replace(/\/$/, "")}/api/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: ollamaModel,
+          prompt: `You are ${uniLabel} Academic ERP Assistant. Live database context: ${contextSummary}\n\nUser query: ${prompt}`,
+          stream: false,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { response?: string };
+        if (json.response) {
+          return NextResponse.json({ mode: `LOCAL_OLLAMA (${ollamaModel})`, configured: true, answer: json.response, atRisk });
+        }
+      }
+    } catch {
+      // Fallback cleanly to deterministic analytics if local Ollama is unreachable
+    }
+  }
 
   if (geminiKey) {
     const res = await fetch(

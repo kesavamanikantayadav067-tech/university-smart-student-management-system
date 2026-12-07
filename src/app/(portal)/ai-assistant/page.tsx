@@ -1,4 +1,4 @@
-import { requireUser } from "@/lib/rbac";
+import { requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats } from "@/lib/utils";
 import { AiAssistantClient } from "@/components/ai/ai-assistant-client";
@@ -6,11 +6,14 @@ import { AiAssistantClient } from "@/components/ai/ai-assistant-client";
 export const dynamic = "force-dynamic";
 
 export default async function AiAssistantPage() {
-  const user = await requireUser();
+  const { user, universityId } = await requireTenantContext();
   const isStudent = user.role === "STUDENT";
 
   const students = await prisma.student.findMany({
-    where: isStudent && user.studentId ? { id: user.studentId } : {},
+    where: {
+      universityId,
+      ...(isStudent && user.studentId ? { id: user.studentId } : {}),
+    },
     take: 30,
     include: {
       user: { select: { name: true } },
@@ -28,7 +31,9 @@ export default async function AiAssistantPage() {
     }))
     .filter((x) => x.attendancePct < 75 || x.backlogs > 0 || x.cgpa < 7.0);
 
-  const aiConfigured = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
+  const aiConfigured = Boolean(
+    process.env.OLLAMA_BASE_URL || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY
+  );
 
   return <AiAssistantClient aiConfigured={aiConfigured} atRiskList={atRiskList} />;
 }

@@ -44,16 +44,15 @@ export function AiAssistantClient({
           <Sparkles className="h-6 w-6 text-primary" /> Academic Insights &amp; AI Assistant
         </h1>
         <p className="text-sm text-muted-foreground">
-          Live PostgreSQL performance insights, at-risk detection &amp; configurable Gemini / OpenAI assistant
+          Live university-scoped PostgreSQL analytics, at-risk student detection &amp; built-in free AI study advisor
         </p>
       </div>
 
       {!aiConfigured && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs flex items-start gap-2.5">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
           <div>
-            <strong>External LLM Key Not Configured:</strong> Set <span className="font-mono">GEMINI_API_KEY</span> or{" "}
-            <span className="font-mono">OPENAI_API_KEY</span> in <span className="font-mono">.env</span> for generative AI chat. Until then, queries run through our real PostgreSQL deterministic statistical &amp; study-planner engine (zero fake AI output).
+            <strong>Built-In Free Institutional Analytics Active:</strong> Queries run directly on your university&apos;s live PostgreSQL records with zero paid API subscription required (optional free-tier <span className="font-mono">GEMINI_API_KEY</span> or local <span className="font-mono">OLLAMA_BASE_URL</span> supported).
           </div>
         </div>
       )}
