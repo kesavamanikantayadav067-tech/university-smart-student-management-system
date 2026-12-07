@@ -3,9 +3,12 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, CreditCard, Download, Landmark, Receipt, ShieldCheck, Wallet } from "lucide-react";
+import { Bell, CreditCard, Download, Landmark, Plus, Receipt, ShieldCheck, Wallet } from "lucide-react";
 import {
   applyFeeWaiverAction,
+  createFeeInvoiceAction,
+  createFeeStructureAction,
+  createScholarshipAction,
   issueRefundAction,
   recordOfflinePaymentAction,
   sendFeeRemindersAction,
@@ -14,7 +17,7 @@ import { exportRowsToCsv, formatCurrency, formatDate } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -55,13 +58,69 @@ export function FeesClient({
   role,
   invoices,
   payments,
+  programs = [],
+  students = [],
+  feeStructures = [],
+  scholarships = [],
 }: {
   role: string;
   invoices: InvoiceRow[];
   payments: PaymentRow[];
+  programs?: { id: string; label: string }[];
+  students?: { id: string; label: string; semester: number }[];
+  feeStructures?: {
+    id: string;
+    programLabel: string;
+    semesterNumber: number;
+    tuitionFee: number;
+    examFee: number;
+    labFee: number;
+    libraryFee: number;
+    dueDate: string;
+  }[];
+  scholarships?: {
+    id: string;
+    name: string;
+    code: string;
+    discountPercent: number;
+    fixedAmount: number;
+    criteria: string;
+  }[];
 }) {
   const router = useRouter();
   const isFinance = ["COLLEGE_ADMIN", "PRINCIPAL", "FINANCE_OFFICER"].includes(role);
+  const [structOpen, setStructOpen] = React.useState(false);
+  const [schOpen, setSchOpen] = React.useState(false);
+  const [invOpen, setInvOpen] = React.useState(false);
+
+  const [structForm, setStructForm] = React.useState(() => ({
+    programId: programs[0]?.id ?? "",
+    semesterNumber: 1,
+    tuitionFee: 50000,
+    examFee: 3000,
+    labFee: 4000,
+    libraryFee: 1500,
+    dueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+  }));
+  const [schForm, setSchForm] = React.useState({
+    name: "",
+    code: "",
+    discountPercent: 25,
+    fixedAmount: 0,
+    criteria: "",
+  });
+  const [invForm, setInvForm] = React.useState(() => ({
+    studentId: students[0]?.id ?? "",
+    semesterNumber: students[0]?.semester ?? 1,
+    tuitionAmount: 50000,
+    examAmount: 3000,
+    labAmount: 4000,
+    hostelAmount: 0,
+    transportAmount: 0,
+    scholarshipDiscount: 0,
+    dueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    notes: "",
+  }));
 
   const [checkoutInvoice, setCheckoutInvoice] = React.useState<InvoiceRow | null>(null);
   const [payAmount, setPayAmount] = React.useState(0);
@@ -199,6 +258,139 @@ export function FeesClient({
         </div>
         {isFinance && (
           <div className="flex flex-wrap gap-2">
+            <Dialog open={structOpen} onOpenChange={setStructOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm" variant="outline" disabled={programs.length === 0}>
+                  <Plus className="h-4 w-4 mr-1" /> Fee Structure
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader><DialogTitle>Create / Update Semester Fee Structure</DialogTitle></DialogHeader>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await createFeeStructureAction({
+                        ...structForm,
+                        programId: structForm.programId || programs[0]?.id || "",
+                      });
+                      toast.success("Fee structure saved.");
+                      setStructOpen(false);
+                      router.refresh();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Failed to save fee structure");
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <div>
+                    <Label>Program</Label>
+                    <select className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={structForm.programId || programs[0]?.id || ""} onChange={(e) => setStructForm({ ...structForm, programId: e.target.value })}>
+                      {programs.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><Label>Semester #</Label><Input type="number" min={1} max={10} value={structForm.semesterNumber} onChange={(e) => setStructForm({ ...structForm, semesterNumber: Number(e.target.value) })} /></div>
+                    <div><Label>Due Date</Label><Input type="date" required value={structForm.dueDate} onChange={(e) => setStructForm({ ...structForm, dueDate: e.target.value })} /></div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><Label>Tuition (INR)</Label><Input type="number" min={0} value={structForm.tuitionFee} onChange={(e) => setStructForm({ ...structForm, tuitionFee: Number(e.target.value) })} /></div>
+                    <div><Label>Exam Fee (INR)</Label><Input type="number" min={0} value={structForm.examFee} onChange={(e) => setStructForm({ ...structForm, examFee: Number(e.target.value) })} /></div>
+                    <div><Label>Lab Fee (INR)</Label><Input type="number" min={0} value={structForm.labFee} onChange={(e) => setStructForm({ ...structForm, labFee: Number(e.target.value) })} /></div>
+                    <div><Label>Library Fee (INR)</Label><Input type="number" min={0} value={structForm.libraryFee} onChange={(e) => setStructForm({ ...structForm, libraryFee: Number(e.target.value) })} /></div>
+                  </div>
+                  <Button type="submit" className="w-full">Save Fee Structure</Button>
+                </form>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={schOpen} onOpenChange={setSchOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm" variant="outline"><Plus className="h-4 w-4 mr-1" /> Scholarship</Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader><DialogTitle>Create Scholarship / Concession</DialogTitle></DialogHeader>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await createScholarshipAction(schForm);
+                      toast.success("Scholarship program created.");
+                      setSchOpen(false);
+                      setSchForm({ name: "", code: "", discountPercent: 25, fixedAmount: 0, criteria: "" });
+                      router.refresh();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Failed to create scholarship");
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><Label>Name</Label><Input required value={schForm.name} onChange={(e) => setSchForm({ ...schForm, name: e.target.value })} placeholder="Merit Excellence" /></div>
+                    <div><Label>Code</Label><Input required value={schForm.code} onChange={(e) => setSchForm({ ...schForm, code: e.target.value.toUpperCase() })} placeholder="MERIT-25" /></div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><Label>Discount %</Label><Input type="number" min={0} max={100} value={schForm.discountPercent} onChange={(e) => setSchForm({ ...schForm, discountPercent: Number(e.target.value) })} /></div>
+                    <div><Label>Fixed Amount (INR)</Label><Input type="number" min={0} value={schForm.fixedAmount} onChange={(e) => setSchForm({ ...schForm, fixedAmount: Number(e.target.value) })} /></div>
+                  </div>
+                  <div><Label>Eligibility Criteria</Label><Input required value={schForm.criteria} onChange={(e) => setSchForm({ ...schForm, criteria: e.target.value })} placeholder="CGPA >= 9.0 with 85% attendance" /></div>
+                  <Button type="submit" className="w-full">Save Scholarship</Button>
+                </form>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={invOpen} onOpenChange={setInvOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm" variant="outline" disabled={students.length === 0}>
+                  <Plus className="h-4 w-4 mr-1" /> Generate Invoice
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader><DialogTitle>Generate Student Fee Invoice</DialogTitle></DialogHeader>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await createFeeInvoiceAction({
+                        ...invForm,
+                        studentId: invForm.studentId || students[0]?.id || "",
+                      });
+                      toast.success("Fee invoice generated.");
+                      setInvOpen(false);
+                      router.refresh();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Failed to generate invoice");
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <div>
+                    <Label>Student</Label>
+                    <select className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={invForm.studentId || students[0]?.id || ""} onChange={(e) => {
+                      const st = students.find((s) => s.id === e.target.value);
+                      setInvForm({ ...invForm, studentId: e.target.value, semesterNumber: st?.semester ?? invForm.semesterNumber });
+                    }}>
+                      {students.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><Label>Semester #</Label><Input type="number" min={1} max={10} value={invForm.semesterNumber} onChange={(e) => setInvForm({ ...invForm, semesterNumber: Number(e.target.value) })} /></div>
+                    <div><Label>Due Date</Label><Input type="date" required value={invForm.dueDate} onChange={(e) => setInvForm({ ...invForm, dueDate: e.target.value })} /></div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div><Label>Tuition</Label><Input type="number" min={0} value={invForm.tuitionAmount} onChange={(e) => setInvForm({ ...invForm, tuitionAmount: Number(e.target.value) })} /></div>
+                    <div><Label>Exam</Label><Input type="number" min={0} value={invForm.examAmount} onChange={(e) => setInvForm({ ...invForm, examAmount: Number(e.target.value) })} /></div>
+                    <div><Label>Lab</Label><Input type="number" min={0} value={invForm.labAmount} onChange={(e) => setInvForm({ ...invForm, labAmount: Number(e.target.value) })} /></div>
+                    <div><Label>Hostel</Label><Input type="number" min={0} value={invForm.hostelAmount} onChange={(e) => setInvForm({ ...invForm, hostelAmount: Number(e.target.value) })} /></div>
+                    <div><Label>Transport</Label><Input type="number" min={0} value={invForm.transportAmount} onChange={(e) => setInvForm({ ...invForm, transportAmount: Number(e.target.value) })} /></div>
+                    <div><Label>Discount</Label><Input type="number" min={0} value={invForm.scholarshipDiscount} onChange={(e) => setInvForm({ ...invForm, scholarshipDiscount: Number(e.target.value) })} /></div>
+                  </div>
+                  <div><Label>Notes</Label><Input value={invForm.notes} onChange={(e) => setInvForm({ ...invForm, notes: e.target.value })} placeholder="Optional billing note" /></div>
+                  <Button type="submit" className="w-full">Generate Invoice</Button>
+                </form>
+              </DialogContent>
+            </Dialog>
+
             <Button
               size="sm"
               variant="outline"
@@ -216,6 +408,41 @@ export function FeesClient({
           </div>
         )}
       </div>
+
+      {isFinance && (feeStructures.length > 0 || scholarships.length > 0) && (
+        <div className="grid gap-4 md:grid-cols-2">
+          <Card>
+            <CardHeader><CardTitle className="text-sm">Configured Fee Structures ({feeStructures.length})</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {feeStructures.map((fs) => (
+                <div key={fs.id} className="flex items-center justify-between rounded-lg border border-border p-2.5">
+                  <div>
+                    <p className="font-semibold">{fs.programLabel} — Sem {fs.semesterNumber}</p>
+                    <p className="text-muted-foreground">Due {formatDate(fs.dueDate)}</p>
+                  </div>
+                  <span className="font-mono font-bold">{formatCurrency(fs.tuitionFee + fs.examFee + fs.labFee + fs.libraryFee)}</span>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle className="text-sm">Active Scholarships ({scholarships.length})</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {scholarships.map((sc) => (
+                <div key={sc.id} className="flex items-center justify-between rounded-lg border border-border p-2.5">
+                  <div>
+                    <p className="font-semibold">{sc.name} <span className="font-mono text-primary">({sc.code})</span></p>
+                    <p className="text-muted-foreground">{sc.criteria}</p>
+                  </div>
+                  <Badge variant="success" className="font-mono">
+                    {sc.discountPercent > 0 ? `${sc.discountPercent}%` : formatCurrency(sc.fixedAmount)}
+                  </Badge>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       <Card>
         <CardHeader>

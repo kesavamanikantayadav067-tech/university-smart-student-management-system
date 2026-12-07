@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Award, Calendar, Download, ExternalLink, Lock, Plus, ShieldCheck, Unlock } from "lucide-react";
 import { ExamType, LeaveStatus } from "@prisma/client";
@@ -92,6 +93,7 @@ export interface ExamsData {
 }
 
 export function ExamsClient({ data }: { data: ExamsData }) {
+  const router = useRouter();
   const isStaff = ["SUPER_ADMIN", "COLLEGE_ADMIN", "PRINCIPAL", "DEPARTMENT_HEAD", "FACULTY", "EXAM_CONTROLLER"].includes(data.role);
   const isRegistrar = ["SUPER_ADMIN", "COLLEGE_ADMIN", "PRINCIPAL", "EXAM_CONTROLLER"].includes(data.role);
   const [revMarkId, setRevMarkId] = React.useState(data.offerings[0]?.marks[0]?.id ?? "");
@@ -113,17 +115,17 @@ export function ExamsClient({ data }: { data: ExamsData }) {
     return init;
   });
 
-  const [schedForm, setSchedForm] = React.useState({
+  const [schedForm, setSchedForm] = React.useState(() => ({
     semesterId: data.semesters[0]?.id ?? "",
     courseId: data.courses[0]?.id ?? "",
     examType: ExamType.END_SEM as ExamType,
-    examDate: "2026-12-21",
+    examDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
     startTime: "09:30",
     endTime: "12:30",
     roomNumber: "EXAM-HALL-C",
     seatRange: "Seat 01 - 45",
-    invigilator: "Dr. Rajesh Kulkarni",
-  });
+    invigilator: "",
+  }));
 
   const [tStudentId, setTStudentId] = React.useState(data.studentsForTranscript[0]?.id ?? "");
   const [tSemId, setTSemId] = React.useState(data.semesters[0]?.id ?? "");
@@ -155,6 +157,7 @@ export function ExamsClient({ data }: { data: ExamsData }) {
       }));
       await saveExamMarksAction({ courseOfferingId: selectedOff.id, publishResults: true, entries });
       toast.success("Gradebook saved, CGPA recalculated & notifications sent!");
+      router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save marks");
     }
@@ -182,6 +185,7 @@ export function ExamsClient({ data }: { data: ExamsData }) {
                   await scheduleExamAction(schedForm);
                   toast.success("Exam datesheet updated.");
                   setSchedOpen(false);
+                  router.refresh();
                 }}
                 className="space-y-3"
               >

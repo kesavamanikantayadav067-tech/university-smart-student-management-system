@@ -18,7 +18,9 @@ export default async function FeesPage() {
         ).map((s) => s.id)
       : [];
 
-  const [invoices, payments] = await Promise.all([
+  const isFinance = FINANCE_STAFF_ROLES.includes(user.role);
+
+  const [invoices, payments, programs, students, feeStructures, scholarships] = await Promise.all([
     prisma.feeInvoice.findMany({
       where: {
         universityId,
@@ -47,11 +49,55 @@ export default async function FeesPage() {
         student: { include: { user: { select: { name: true } } } },
       },
     }),
+    isFinance
+      ? prisma.program.findMany({ where: { universityId }, orderBy: { code: "asc" } })
+      : Promise.resolve([]),
+    isFinance
+      ? prisma.student.findMany({
+          where: { universityId, status: "ACTIVE" },
+          orderBy: { enrollmentNo: "asc" },
+          include: { user: { select: { name: true } } },
+        })
+      : Promise.resolve([]),
+    isFinance
+      ? prisma.feeStructure.findMany({
+          where: { universityId },
+          include: { program: { select: { code: true, name: true } } },
+          orderBy: [{ semesterNumber: "asc" }],
+        })
+      : Promise.resolve([]),
+    isFinance
+      ? prisma.scholarship.findMany({ where: { universityId }, orderBy: { code: "asc" } })
+      : Promise.resolve([]),
   ]);
 
   return (
     <FeesClient
       role={user.role}
+      programs={programs.map((p) => ({ id: p.id, label: `${p.code} — ${p.name}` }))}
+      students={students.map((s) => ({
+        id: s.id,
+        label: `${s.user.name} (${s.enrollmentNo})`,
+        semester: s.currentSemester,
+      }))}
+      feeStructures={feeStructures.map((fs) => ({
+        id: fs.id,
+        programLabel: `${fs.program.code} (${fs.program.name})`,
+        semesterNumber: fs.semesterNumber,
+        tuitionFee: fs.tuitionFee,
+        examFee: fs.examFee,
+        labFee: fs.labFee,
+        libraryFee: fs.libraryFee,
+        dueDate: fs.dueDate.toISOString(),
+      }))}
+      scholarships={scholarships.map((sc) => ({
+        id: sc.id,
+        name: sc.name,
+        code: sc.code,
+        discountPercent: sc.discountPercent,
+        fixedAmount: sc.fixedAmount,
+        criteria: sc.criteria,
+      }))}
       invoices={invoices.map((i) => ({
         id: i.id,
         invoiceNumber: i.invoiceNumber,
