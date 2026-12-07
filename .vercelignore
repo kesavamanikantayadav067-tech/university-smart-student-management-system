@@ -1,0 +1,6 @@
+.postgres-data
+.uploads
+.vscode
+node_modules
+.next
+.env

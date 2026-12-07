@@ -31,8 +31,8 @@ export async function GET(
 
   const baseDir = process.env.VERCEL
     ? path.join("/tmp", "vanguard-uploads")
-    : path.join(process.cwd(), ".uploads");
-  const filePath = path.join(baseDir, record.storedName);
+    : path.join(/*turbopackIgnore: true*/ process.cwd(), ".uploads");
+  const filePath = path.join(/*turbopackIgnore: true*/ baseDir, record.storedName);
   try {
     const data = await fs.readFile(filePath);
     return new NextResponse(data, {

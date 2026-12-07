@@ -42,11 +42,11 @@ export async function POST(req: NextRequest) {
   const storedName = `${crypto.randomUUID()}${ext}`;
   const uploadDir = process.env.VERCEL
     ? path.join("/tmp", "vanguard-uploads")
-    : path.join(process.cwd(), ".uploads");
+    : path.join(/*turbopackIgnore: true*/ process.cwd(), ".uploads");
   await fs.mkdir(uploadDir, { recursive: true });
 
   const buffer = Buffer.from(await file.arrayBuffer());
-  await fs.writeFile(path.join(uploadDir, storedName), buffer);
+  await fs.writeFile(path.join(/*turbopackIgnore: true*/ uploadDir, storedName), buffer);
 
   const record = await prisma.uploadedFile.create({
     data: {
