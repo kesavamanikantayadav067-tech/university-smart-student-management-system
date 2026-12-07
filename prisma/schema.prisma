@@ -8,7 +8,7 @@ datasource db {
 }
 
 // ==========================================
-// ENUMS: 5-TIER RBAC & INSTITUTIONAL DOMAINS
+// ENUMS: PLATFORM, MULTI-TENANT RBAC & DOMAINS
 // ==========================================
 
 enum Role {
@@ -17,14 +17,25 @@ enum Role {
   PRINCIPAL
   DEPARTMENT_HEAD
   FACULTY
+  EXAM_CONTROLLER
+  FINANCE_OFFICER
+  ADMISSION_OFFICER
+  LIBRARIAN
+  RECEPTIONIST
   STUDENT
   PARENT
-  FINANCE_OFFICER
-  LIBRARIAN
-  EXAM_CONTROLLER
-  HOSTEL_WARDEN
   TRANSPORT_MANAGER
+  HOSTEL_WARDEN
+  HR_MANAGER
   PLACEMENT_OFFICER
+}
+
+enum UniversityStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REJECTED
+  DELETED
 }
 
 enum AdmissionStatus {
@@ -42,6 +53,7 @@ enum StudentStatus {
   SUSPENDED
   ALUMNI
   WITHDRAWN
+  TRANSFERRED
 }
 
 enum CategoryQuota {
@@ -95,7 +107,9 @@ enum SubmissionStatus {
 enum ExamType {
   INTERNAL
   MIDTERM
+  PRACTICAL
   END_SEM
+  EXTERNAL
   RE_APPEAR
 }
 
@@ -155,6 +169,7 @@ enum CertificateType {
   CHARACTER
   MIGRATION
   TRANSFER
+  PROVISIONAL_DEGREE
 }
 
 enum CertificateStatus {
@@ -186,78 +201,281 @@ enum TicketStatus {
   OPEN
   IN_PROGRESS
   RESOLVED
+  CLOSED
+}
+
+enum GrievanceStatus {
+  OPEN
+  UNDER_INVESTIGATION
+  RESOLVED
+  ESCALATED
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
 }
 
 // ==========================================
-// 1. UNIVERSITY HIERARCHY & ACADEMICS
+// 0. PLATFORM SETTINGS, SECURITY & SUPER ADMIN GOVERNANCE
+// ==========================================
+
+model PlatformSetting {
+  id                     String   @id @default(cuid())
+  key                    String   @unique @default("DEFAULT")
+  platformName           String   @default("UNIVERSITY SMART STUDENT MANAGEMENT SYSTEM")
+  shortName              String   @default("UniSmart SMS")
+  tagline                String   @default("Enterprise Multi-University Academic & Institutional Operating System")
+  logoUrl                String?
+  faviconUrl             String?
+  primaryColor           String   @default("#2563eb")
+  secondaryColor         String   @default("#0f172a")
+  supportEmail           String   @default("support@unismart.edu")
+  supportPhone           String   @default("+91-0000-000000")
+  privacyPolicyVersion   String   @default("2026.1")
+  dpdpNoticeText         String   @default("Personal data is processed strictly for institutional education administration in accordance with the Digital Personal Data Protection Act, 2023.")
+  allowUniversitySignup  Boolean  @default(true)
+  maintenanceMode        Boolean  @default(false)
+  updatedAt              DateTime @updatedAt
+}
+
+model SecurityAlert {
+  id           String        @id @default(cuid())
+  universityId String?
+  userId       String?
+  email        String?
+  severity     AlertSeverity @default(MEDIUM)
+  alertType    String        // ACCOUNT_LOCKED | BRUTE_FORCE | CROSS_TENANT_ATTEMPT | SUSPICIOUS_IP | UNAUTHORIZED_ACCESS | SUPPORT_ACCESS
+  description  String
+  ipAddress    String?
+  userAgent    String?
+  resolved     Boolean       @default(false)
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime      @default(now())
+
+  university University? @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, resolved, createdAt])
+}
+
+model SupportRequest {
+  id             String       @id @default(cuid())
+  ticketNumber   String       @unique
+  universityId   String
+  submittedById  String
+  category       String       @default("TECHNICAL") // TECHNICAL | BILLING | ONBOARDING | DATA_ACCESS | SECURITY
+  priority       String       @default("MEDIUM")    // LOW | MEDIUM | HIGH | URGENT
+  subject        String
+  description    String
+  status         TicketStatus @default(OPEN)
+  resolution     String?
+  resolvedById   String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  university  University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  submittedBy User       @relation("SupportRequester", fields: [submittedById], references: [id], onDelete: Cascade)
+
+  @@index([universityId, status, createdAt])
+}
+
+model SupportAccessGrant {
+  id              String    @id @default(cuid())
+  superAdminId    String
+  universityId    String
+  supportTicketNo String?
+  reason          String
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  superAdmin User       @relation("SupportAccessAdmin", fields: [superAdminId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@index([superAdminId, universityId, expiresAt])
+}
+
+model DataPrivacyRequest {
+  id            String    @id @default(cuid())
+  universityId  String
+  userId        String
+  requestType   String    // EXPORT | CORRECTION | ERASURE
+  status        String    @default("PENDING") // PENDING | COMPLETED | REJECTED
+  notes         String
+  processedById String?
+  processedAt   DateTime?
+  createdAt     DateTime  @default(now())
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, status])
+}
+
+// ==========================================
+// 1. MULTI-UNIVERSITY TENANCY & HIERARCHY
 // ==========================================
 
 model University {
-  id            String   @id @default(cuid())
-  name          String
-  shortName     String
-  code          String   @unique
-  address       String
-  website       String
-  registrarName String
-  accreditation String   @default("NAAC A+ | NBA Accredited")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                   String           @id @default(cuid())
+  name                 String
+  shortName            String
+  code                 String           @unique // e.g., "MIT-BLR", "ANNA-TECH"
+  slug                 String           @unique // lowercase URL code
+  email                String
+  phone                String
+  address              String
+  city                 String           @default("")
+  state                String           @default("")
+  country              String           @default("India")
+  website              String           @default("")
+  registrarName        String
+  accreditation        String           @default("UGC Recognized")
+  logoUrl              String?
+  headerImageUrl       String?
+  faviconUrl           String?
+  primaryColor         String           @default("#1d4ed8")
+  secondaryColor       String           @default("#0f172a")
+  status               UniversityStatus @default(PENDING)
+  subscriptionPlan     String           @default("STANDARD")
+  subscriptionStatus   String           @default("ACTIVE")
+  academicYearLabel    String           @default("2026-2027")
+  minAttendancePct     Int              @default(75)
+  gradingRulesJson     Json?
+  rolePermissionsJson  Json?
+  notificationsEnabled Boolean          @default(true)
+  razorpayKeyId        String?
+  razorpayKeySecret    String?
+  stripePublishableKey String?
+  stripeSecretKey      String?
+  approvedAt           DateTime?
+  approvedById         String?
+  rejectedReason       String?
+  suspendedReason      String?
+  deletedAt            DateTime?
+  deletionReason       String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
-  schools FacultySchool[]
+  // Tenant Relations
+  schools             FacultySchool[]
+  departments         Department[]
+  programs            Program[]
+  batches             AcademicBatch[]
+  semesters           Semester[]
+  sections            Section[]
+  courses             Course[]
+  courseOfferings     CourseOffering[]
+  users               User[]
+  facultyProfiles     FacultyProfile[]
+  staffProfiles       StaffProfile[]
+  students            Student[]
+  parentProfiles      ParentProfile[]
+  uploadedFiles       UploadedFile[]
+  timetableSlots      TimetableSlot[]
+  lectureAttendances  LectureAttendance[]
+  examSchedules       ExamSchedule[]
+  examMarks           ExamMark[]
+  hallTickets         HallTicket[]
+  transcripts         Transcript[]
+  feeStructures       FeeStructure[]
+  scholarships        Scholarship[]
+  feeInvoices         FeeInvoice[]
+  paymentOrders       PaymentOrder[]
+  hostelBlocks        HostelBlock[]
+  transportRoutes     TransportRoute[]
+  libraryBooks        LibraryBook[]
+  placementDrives     PlacementDrive[]
+  certificateRequests CertificateRequest[]
+  announcements       Announcement[]
+  notificationLogs    NotificationLog[]
+  auditLogs           AuditLog[]
+  helpdeskTickets     HelpdeskTicket[]
+  grievances          Grievance[]
+  admissionApps       AdmissionApplication[]
+  academicEvents      AcademicEvent[]
+  studentLeaves       StudentLeaveRequest[]
+  alumniProfiles      AlumniProfile[]
+  studentHistories    StudentRecordHistory[]
+  institutionSetting  InstitutionSetting?
+  securityAlerts      SecurityAlert[]
+  supportRequests     SupportRequest[]
+  supportAccessGrants SupportAccessGrant[]
+  privacyRequests     DataPrivacyRequest[]
+  loginHistories      LoginHistory[]
+
+  @@index([status, code])
 }
 
 model FacultySchool {
   id           String   @id @default(cuid())
   universityId String
   name         String
-  code         String   @unique
+  code         String
   deanName     String
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   university  University   @relation(fields: [universityId], references: [id], onDelete: Cascade)
   departments Department[]
+
+  @@unique([universityId, code])
+  @@index([universityId])
 }
 
 model Department {
   id              String   @id @default(cuid())
+  universityId    String
   facultySchoolId String
-  name            String   @unique
-  code            String   @unique
+  name            String
+  code            String
   hodName         String?
   description     String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  university    University       @relation(fields: [universityId], references: [id], onDelete: Cascade)
   facultySchool FacultySchool    @relation(fields: [facultySchoolId], references: [id], onDelete: Cascade)
   programs      Program[]
   faculty       FacultyProfile[]
   courses       Course[]
+
+  @@unique([universityId, name])
+  @@unique([universityId, code])
+  @@index([universityId])
 }
 
 model Program {
   id                   String   @id @default(cuid())
+  universityId         String
   departmentId         String
   name                 String
-  code                 String   @unique
-  degreeLevel          String   @default("UG") // UG | PG
+  code                 String
+  degreeLevel          String   @default("UG")
   durationSemesters    Int      @default(8)
   totalCreditsRequired Int      @default(160)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
+  university    University      @relation(fields: [universityId], references: [id], onDelete: Cascade)
   department    Department      @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   batches       AcademicBatch[]
   courses       Course[]
   students      Student[]
   feeStructures FeeStructure[]
+
+  @@unique([universityId, code])
+  @@index([universityId])
 }
 
 model AcademicBatch {
   id                String   @id @default(cuid())
+  universityId      String
   programId         String
-  name              String   // e.g., "2024-2028"
+  name              String
   startYear         Int
   endYear           Int
   currentSemesterNo Int      @default(1)
@@ -265,24 +483,28 @@ model AcademicBatch {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  program   Program    @relation(fields: [programId], references: [id], onDelete: Cascade)
-  semesters Semester[]
-  students  Student[]
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  program    Program    @relation(fields: [programId], references: [id], onDelete: Cascade)
+  semesters  Semester[]
+  students   Student[]
 
   @@unique([programId, name])
+  @@index([universityId])
 }
 
 model Semester {
   id             String   @id @default(cuid())
+  universityId   String
   batchId        String
-  semesterNumber Int      // 1..8
-  label          String   // e.g., "Semester 3 (Fall 2026)"
+  semesterNumber Int
+  label          String
   startDate      DateTime
   endDate        DateTime
   isCurrent      Boolean  @default(false)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  university      University       @relation(fields: [universityId], references: [id], onDelete: Cascade)
   batch           AcademicBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
   sections        Section[]
   courseOfferings CourseOffering[]
@@ -291,18 +513,21 @@ model Semester {
   transcripts     Transcript[]
 
   @@unique([batchId, semesterNumber])
+  @@index([universityId])
 }
 
 model Section {
-  id         String   @id @default(cuid())
-  semesterId String
-  name       String   // "A", "B"
-  roomNumber String
-  capacity   Int      @default(60)
-  advisorId  String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id           String   @id @default(cuid())
+  universityId String
+  semesterId   String
+  name         String
+  roomNumber   String
+  capacity     Int      @default(60)
+  advisorId    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
+  university      University       @relation(fields: [universityId], references: [id], onDelete: Cascade)
   semester        Semester         @relation(fields: [semesterId], references: [id], onDelete: Cascade)
   advisor         FacultyProfile?  @relation("SectionAdvisor", fields: [advisorId], references: [id], onDelete: SetNull)
   students        Student[]
@@ -310,33 +535,40 @@ model Section {
   timetableSlots  TimetableSlot[]
 
   @@unique([semesterId, name])
+  @@index([universityId])
 }
 
 model Course {
   id              String     @id @default(cuid())
+  universityId    String
   departmentId    String
   programId       String
   semesterNumber  Int
-  code            String     @unique
+  code            String
   title           String
   courseType      CourseType @default(CORE)
-  lectureHours    Int        @default(3) // L
-  tutorialHours   Int        @default(1) // T
-  practicalHours  Int        @default(0) // P
+  lectureHours    Int        @default(3)
+  tutorialHours   Int        @default(1)
+  practicalHours  Int        @default(0)
   credits         Int        @default(4)
   syllabusSummary String?
   isActive        Boolean    @default(true)
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
+  university    University       @relation(fields: [universityId], references: [id], onDelete: Cascade)
   department    Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   program       Program          @relation(fields: [programId], references: [id], onDelete: Cascade)
   offerings     CourseOffering[]
   examSchedules ExamSchedule[]
+
+  @@unique([universityId, code])
+  @@index([universityId])
 }
 
 model CourseOffering {
   id               String   @id @default(cuid())
+  universityId     String
   courseId         String
   sectionId        String
   semesterId       String
@@ -347,22 +579,24 @@ model CourseOffering {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  course          Course               @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  section         Section              @relation(fields: [sectionId], references: [id], onDelete: Cascade)
-  semester        Semester             @relation(fields: [semesterId], references: [id], onDelete: Cascade)
-  faculty         FacultyProfile       @relation(fields: [facultyId], references: [id], onDelete: Restrict)
-  enrollments     CourseEnrollment[]
-  timetableSlots  TimetableSlot[]
-  attendances     LectureAttendance[]
-  condonations    MedicalCondonation[]
-  materials       CourseMaterial[]
-  assignments     Assignment[]
-  examMarks       ExamMark[]
-  lessonPlans     LessonPlan[]
-  quizzes         Quiz[]
-  correctionReqs  AttendanceCorrectionRequest[]
+  university     University                    @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  course         Course                        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  section        Section                       @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  semester       Semester                      @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  faculty        FacultyProfile                @relation(fields: [facultyId], references: [id], onDelete: Restrict)
+  enrollments    CourseEnrollment[]
+  timetableSlots TimetableSlot[]
+  attendances    LectureAttendance[]
+  condonations   MedicalCondonation[]
+  materials      CourseMaterial[]
+  assignments    Assignment[]
+  examMarks      ExamMark[]
+  lessonPlans    LessonPlan[]
+  quizzes        Quiz[]
+  correctionReqs AttendanceCorrectionRequest[]
 
   @@unique([courseId, sectionId, semesterId])
+  @@index([universityId])
 }
 
 model CourseEnrollment {
@@ -379,86 +613,116 @@ model CourseEnrollment {
 }
 
 // ==========================================
-// 2. USERS, 5-TIER RBAC & PROFILES
+// 2. USERS, 15+ RBAC ROLES & PROFILES
 // ==========================================
 
 model User {
-  id               String    @id @default(cuid())
-  name             String
-  email            String    @unique
-  passwordHash     String
-  role             Role      @default(STUDENT)
-  phone            String?
-  isActive         Boolean   @default(true)
-  avatarUrl        String?
-  emailVerified    DateTime?
-  twoFactorEnabled Boolean   @default(false)
-  twoFactorOtp     String?
-  twoFactorOtpExp  DateTime?
-  resetToken       String?
-  resetTokenExp    DateTime?
-  activationToken  String?
-  lastLoginAt      DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  id                     String    @id @default(cuid())
+  universityId           String?
+  name                   String
+  email                  String    @unique
+  passwordHash           String
+  role                   Role      @default(STUDENT)
+  phone                  String?
+  isActive               Boolean   @default(true)
+  avatarUrl              String?
+  emailVerified          DateTime?
+  emailVerificationToken String?
+  emailVerificationExp   DateTime?
+  twoFactorEnabled       Boolean   @default(false)
+  twoFactorOtp           String?
+  twoFactorOtpExp        DateTime?
+  resetToken             String?
+  resetTokenExp          DateTime?
+  activationToken        String?
+  failedLoginAttempts    Int       @default(0)
+  lockedUntil            DateTime?
+  lastLoginAt            DateTime?
+  lastLoginIp            String?
+  consentGivenAt         DateTime?
+  privacyPolicyVersion   String?
+  customPermissionsJson  Json?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
-  facultyProfile  FacultyProfile?
-  studentProfile  Student?
-  parentProfile   ParentProfile?
-  announcements   Announcement[]
-  auditLogs       AuditLog[]      @relation("AuditActor")
-  loginHistories  LoginHistory[]
-  uploadedFiles   UploadedFile[]
-  helpdeskTickets HelpdeskTicket[]
+  university          University?          @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  facultyProfile      FacultyProfile?
+  staffProfile        StaffProfile?
+  studentProfile      Student?
+  parentProfile       ParentProfile?
+  announcements       Announcement[]
+  auditLogs           AuditLog[]           @relation("AuditActor")
+  loginHistories      LoginHistory[]
+  uploadedFiles       UploadedFile[]
+  helpdeskTickets     HelpdeskTicket[]
+  supportRequests     SupportRequest[]     @relation("SupportRequester")
+  supportAccessGrants SupportAccessGrant[] @relation("SupportAccessAdmin")
+  privacyRequests     DataPrivacyRequest[]
+
+  @@index([universityId, role])
 }
 
 model ParentProfile {
-  id         String   @id @default(cuid())
-  userId     String   @unique
-  phone      String
-  occupation String?
-  address    String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id           String   @id @default(cuid())
+  universityId String
+  userId       String   @unique
+  phone        String
+  occupation   String?
+  address      String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  children Student[]
-  messages ParentMessage[]
+  university University      @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  children   Student[]
+  messages   ParentMessage[]
+
+  @@index([universityId])
 }
 
 model LoginHistory {
-  id        String   @id @default(cuid())
-  userId    String?
-  email     String
-  ipAddress String?
-  userAgent String?
-  status    String   @default("SUCCESS") // SUCCESS | FAILED | 2FA_CHALLENGE
-  createdAt DateTime @default(now())
+  id           String   @id @default(cuid())
+  universityId String?
+  userId       String?
+  email        String
+  ipAddress    String?
+  userAgent    String?
+  status       String   @default("SUCCESS") // SUCCESS | FAILED | LOCKED | 2FA_REQUIRED
+  createdAt    DateTime @default(now())
 
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  university University? @relation(fields: [universityId], references: [id], onDelete: SetNull)
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
+  @@index([universityId, createdAt])
 }
 
 model UploadedFile {
   id           String   @id @default(cuid())
+  universityId String?
   originalName String
   storedName   String   @unique
   mimeType     String
   sizeBytes    Int
-  category     String   @default("DOCUMENT") // DOCUMENT | ASSIGNMENT | MATERIAL | ID_PHOTO
+  contentBytes Bytes?
+  category     String   @default("DOCUMENT") // DOCUMENT | ASSIGNMENT | MATERIAL | ID_PHOTO | UNIVERSITY_LOGO | UNIVERSITY_HEADER | UNIVERSITY_FAVICON | PLATFORM_LOGO
   uploadedById String
   studentId    String?
+  isPublic     Boolean  @default(false)
   createdAt    DateTime @default(now())
 
-  uploadedBy User     @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
-  student    Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  university University? @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  uploadedBy User        @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  student    Student?    @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([universityId, category])
 }
 
 model FacultyProfile {
   id             String   @id @default(cuid())
+  universityId   String
   userId         String   @unique
-  employeeId     String   @unique
+  employeeId     String
   departmentId   String
   designation    String   @default("Assistant Professor")
   isHod          Boolean  @default(false)
@@ -469,23 +733,81 @@ model FacultyProfile {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  department        Department            @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  advisedSections   Section[]             @relation("SectionAdvisor")
-  courseOfferings   CourseOffering[]
-  timetableSlots    TimetableSlot[]
-  markedAttendances LectureAttendance[]
-  gradedMarks       ExamMark[]
-  leaveRequests     FacultyLeaveRequest[]
+  university         University            @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  user               User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department         Department            @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  advisedSections    Section[]             @relation("SectionAdvisor")
+  courseOfferings    CourseOffering[]
+  timetableSlots     TimetableSlot[]
+  markedAttendances  LectureAttendance[]
+  gradedMarks        ExamMark[]
+  leaveRequests      FacultyLeaveRequest[]
   facultyAttendances FacultyAttendance[]
-  salaryRecords     SalaryRecord[]
-  parentMessages    ParentMessage[]
+  salaryRecords      SalaryRecord[]
+  parentMessages     ParentMessage[]
+
+  @@unique([universityId, employeeId])
+  @@index([universityId])
+}
+
+model StaffProfile {
+  id             String   @id @default(cuid())
+  universityId   String
+  userId         String   @unique
+  employeeId     String
+  departmentName String   @default("Administration")
+  designation    String
+  staffCategory  String   @default("ADMIN") // ADMIN | ACCOUNTS | ADMISSIONS | LIBRARY | TRANSPORT | HOSTEL | HR | RECEPTION | EXAM_CELL
+  phone          String
+  basicSalary    Int      @default(45000)
+  status         String   @default("ACTIVE")
+  joiningDate    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  university      University        @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  staffAttendance StaffAttendance[]
+  staffSalaries   StaffSalaryRecord[]
+
+  @@unique([universityId, employeeId])
+  @@index([universityId])
+}
+
+model StaffAttendance {
+  id        String           @id @default(cuid())
+  staffId   String
+  date      DateTime
+  status    AttendanceStatus @default(PRESENT)
+  remarks   String?
+  createdAt DateTime         @default(now())
+
+  staff StaffProfile @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, date])
+}
+
+model StaffSalaryRecord {
+  id         String    @id @default(cuid())
+  staffId    String
+  monthLabel String
+  basicPay   Int
+  allowances Int
+  deductions Int
+  netSalary  Int
+  status     String    @default("PAID")
+  paidAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  staff StaffProfile @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, monthLabel])
 }
 
 model FacultyLeaveRequest {
   id         String      @id @default(cuid())
   facultyId  String
-  leaveType  String      // CASUAL, MEDICAL, ACADEMIC_DUTY
+  leaveType  String
   startDate  DateTime
   endDate    DateTime
   reason     String
@@ -497,48 +819,57 @@ model FacultyLeaveRequest {
 }
 
 model Student {
-  id               String        @id @default(cuid())
-  userId           String        @unique
-  enrollmentNo     String        @unique // e.g., UNI-2026-CSE-0104
-  apaarAbcId       String        @unique // 12-digit APAAR / ABC ID
-  rollNumber       String        @unique
-  programId        String
-  batchId          String
-  sectionId        String
-  currentSemester  Int           @default(1)
-  dateOfBirth      DateTime
-  gender           String
-  bloodGroup       String
-  categoryQuota    CategoryQuota @default(GENERAL)
-  address          String
-  phone            String
-  guardianName     String
-  guardianRelation String        @default("Father")
-  guardianPhone    String
-  guardianEmail    String
-  parentAccessCode String        @default("PAR-2026")
-  docsVerified     Json          // { marksheet10th, marksheet12th, idProof, transferCert, photo }
-  qrSignature      String        // HMAC-SHA256 signature for /verify/student/[enrollmentNo]
+  id                      String        @id @default(cuid())
+  universityId            String
+  userId                  String        @unique
+  enrollmentNo            String        @unique
+  apaarAbcId              String
+  rollNumber              String
+  programId               String
+  batchId                 String
+  sectionId               String
+  currentSemester         Int           @default(1)
+  dateOfBirth             DateTime
+  gender                  String
+  bloodGroup              String
+  categoryQuota           CategoryQuota @default(GENERAL)
+  address                 String
+  phone                   String
+  guardianName            String
+  guardianRelation        String        @default("Father")
+  guardianPhone           String
+  guardianEmail           String
+  parentAccessCode        String        @default("PAR-2026")
+  docsVerified            Json
+  qrSignature             String
   cgpa                    Float         @default(0)
   activeBacklogs          Int           @default(0)
   status                  StudentStatus @default(ACTIVE)
   parentId                String?
   photoUrl                String?
   previousAcademicRecords Json?
+  consentGivenAt          DateTime?
+  retentionUntil          DateTime?
+  erasureRequestedAt      DateTime?
+  graduatedAt             DateTime?
+  transferDetails         String?
+  withdrawalReason        String?
   archivedAt              DateTime?
   admissionDate           DateTime      @default(now())
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
 
-  user               User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  program            Program                 @relation(fields: [programId], references: [id], onDelete: Restrict)
-  batch              AcademicBatch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  section            Section                 @relation(fields: [sectionId], references: [id], onDelete: Restrict)
-  parent             ParentProfile?          @relation(fields: [parentId], references: [id], onDelete: SetNull)
+  university         University                    @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  user               User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  program            Program                       @relation(fields: [programId], references: [id], onDelete: Restrict)
+  batch              AcademicBatch                 @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  section            Section                       @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  parent             ParentProfile?                @relation(fields: [parentId], references: [id], onDelete: SetNull)
   courseEnrollments  CourseEnrollment[]
   attendances        LectureAttendance[]
   condonations       MedicalCondonation[]
   correctionReqs     AttendanceCorrectionRequest[]
+  leaveRequests      StudentLeaveRequest[]
   submissions        AssignmentSubmission[]
   quizAttempts       QuizAttempt[]
   examMarks          ExamMark[]
@@ -556,8 +887,71 @@ model Student {
   placementApps      PlacementApplication[]
   certificateReqs    CertificateRequest[]
   helpdeskTickets    HelpdeskTicket[]
+  grievances         Grievance[]
   uploadedFiles      UploadedFile[]
   parentMessages     ParentMessage[]
+  alumniProfile      AlumniProfile?
+  recordHistories    StudentRecordHistory[]
+
+  @@unique([universityId, rollNumber])
+  @@unique([universityId, apaarAbcId])
+  @@index([universityId, status])
+}
+
+model StudentRecordHistory {
+  id           String   @id @default(cuid())
+  universityId String
+  studentId    String
+  eventType    String   // ADMITTED | PROMOTED | TRANSFERRED | DETAINED | WITHDRAWN | GRADUATED | PROFILE_UPDATED | DOCUMENT_VERIFIED
+  summary      String
+  actorId      String?
+  createdAt    DateTime @default(now())
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, studentId, createdAt])
+}
+
+model StudentLeaveRequest {
+  id           String      @id @default(cuid())
+  universityId String
+  studentId    String
+  leaveType    String      @default("CASUAL") // CASUAL | MEDICAL | ACADEMIC_EVENT | FAMILY
+  fromDate     DateTime
+  toDate       DateTime
+  reason       String
+  documentRef  String?
+  status       LeaveStatus @default(PENDING)
+  reviewedById String?
+  remarks      String?
+  createdAt    DateTime    @default(now())
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, status])
+}
+
+model AlumniProfile {
+  id                String   @id @default(cuid())
+  universityId      String
+  studentId         String   @unique
+  graduationYear    Int
+  degreeAwarded     String
+  finalCgpa         Float
+  currentCompany    String?
+  currentRole       String?
+  city              String?
+  linkedInUrl       String?
+  isMentorAvailable Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, graduationYear])
 }
 
 // ==========================================
@@ -566,31 +960,35 @@ model Student {
 
 model TimetableSlot {
   id               String   @id @default(cuid())
+  universityId     String
   courseOfferingId String
   sectionId        String
   facultyId        String
-  dayOfWeek        Int      // 1=Mon .. 6=Sat
-  startTime        String   // "09:00"
-  endTime          String   // "10:00"
+  dayOfWeek        Int
+  startTime        String
+  endTime          String
   roomNumber       String
   slotType         SlotType @default(LECTURE)
   createdAt        DateTime @default(now())
 
+  university     University     @relation(fields: [universityId], references: [id], onDelete: Cascade)
   courseOffering CourseOffering @relation(fields: [courseOfferingId], references: [id], onDelete: Cascade)
   section        Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   faculty        FacultyProfile @relation(fields: [facultyId], references: [id], onDelete: Restrict)
 
   @@unique([sectionId, dayOfWeek, startTime])
   @@unique([facultyId, dayOfWeek, startTime])
-  @@unique([roomNumber, dayOfWeek, startTime])
+  @@unique([universityId, roomNumber, dayOfWeek, startTime])
+  @@index([universityId])
 }
 
 model LectureAttendance {
   id               String           @id @default(cuid())
+  universityId     String
   courseOfferingId String
   studentId        String
   date             DateTime
-  slotTime         String           // "09:00-10:00"
+  slotTime         String
   topicCovered     String?
   status           AttendanceStatus @default(PRESENT)
   remarks          String?
@@ -598,12 +996,13 @@ model LectureAttendance {
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
 
+  university     University     @relation(fields: [universityId], references: [id], onDelete: Cascade)
   courseOffering CourseOffering @relation(fields: [courseOfferingId], references: [id], onDelete: Cascade)
   student        Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
   markedBy       FacultyProfile @relation(fields: [markedById], references: [id], onDelete: Restrict)
 
   @@unique([courseOfferingId, studentId, date, slotTime])
-  @@index([studentId, courseOfferingId])
+  @@index([universityId, studentId, courseOfferingId])
 }
 
 model MedicalCondonation {
@@ -631,7 +1030,7 @@ model CourseMaterial {
   id               String       @id @default(cuid())
   courseOfferingId String
   title            String
-  moduleName       String       // e.g., "Unit 1: Asymptotic Analysis"
+  moduleName       String
   materialType     MaterialType @default(SLIDES)
   resourceUrl      String
   description      String?
@@ -677,32 +1076,37 @@ model AssignmentSubmission {
 // ==========================================
 
 model ExamSchedule {
-  id          String   @id @default(cuid())
-  semesterId  String
-  courseId    String
-  examType    ExamType @default(END_SEM)
-  examDate    DateTime
-  startTime   String
-  endTime     String
-  roomNumber  String
-  seatRange   String   // e.g., "Seat 01 - 45"
-  invigilator String
-  createdAt   DateTime @default(now())
+  id           String   @id @default(cuid())
+  universityId String
+  semesterId   String
+  courseId     String
+  examType     ExamType @default(END_SEM)
+  examDate     DateTime
+  startTime    String
+  endTime      String
+  roomNumber   String
+  seatRange    String
+  invigilator  String
+  createdAt    DateTime @default(now())
 
-  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
-  course   Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  semester   Semester   @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  course     Course     @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@index([universityId])
 }
 
 model ExamMark {
   id               String   @id @default(cuid())
+  universityId     String
   studentId        String
   courseOfferingId String
-  internalMarks    Float    @default(0) // out of 30
-  midtermMarks     Float    @default(0) // out of 20
-  endSemMarks      Float    @default(0) // out of 50
-  totalMarks       Float    @default(0) // weighted /100
-  letterGrade      String   @default("F") // O, A+, A, B+, B, C, F
-  gradePoint       Int      @default(0)   // 10, 9, 8, 7, 6, 5, 0
+  internalMarks    Float    @default(0)
+  midtermMarks     Float    @default(0)
+  endSemMarks      Float    @default(0)
+  totalMarks       Float    @default(0)
+  letterGrade      String   @default("F")
+  gradePoint       Int      @default(0)
   isBacklog        Boolean  @default(false)
   isPublished      Boolean  @default(false)
   approvalStatus   String   @default("PUBLISHED") // DRAFT | SUBMITTED | VERIFIED | PUBLISHED
@@ -710,12 +1114,14 @@ model ExamMark {
   gradedById       String?
   updatedAt        DateTime @updatedAt
 
+  university      University           @relation(fields: [universityId], references: [id], onDelete: Cascade)
   student         Student              @relation(fields: [studentId], references: [id], onDelete: Cascade)
   courseOffering  CourseOffering       @relation(fields: [courseOfferingId], references: [id], onDelete: Cascade)
   gradedBy        FacultyProfile?      @relation(fields: [gradedById], references: [id], onDelete: SetNull)
   revaluationReqs RevaluationRequest[]
 
   @@unique([studentId, courseOfferingId])
+  @@index([universityId])
 }
 
 model RevaluationRequest {
@@ -735,6 +1141,7 @@ model RevaluationRequest {
 
 model HallTicket {
   id                String   @id @default(cuid())
+  universityId      String
   studentId         String
   semesterId        String
   ticketNumber      String   @unique
@@ -744,28 +1151,33 @@ model HallTicket {
   exemptReason      String?
   issuedAt          DateTime @default(now())
 
-  student  Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  semester   Semester   @relation(fields: [semesterId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, semesterId])
+  @@index([universityId])
 }
 
 model Transcript {
   id               String   @id @default(cuid())
-  transcriptCode   String   @unique // e.g., TR-2026-CSE-0104-S3
+  universityId     String
+  transcriptCode   String   @unique
   studentId        String
   semesterId       String
   sgpa             Float
   cgpa             Float
   totalCredits     Int
   earnedCredits    Int
-  verificationHash String   // HMAC-SHA256 for /verify/transcript/[transcriptId]
+  verificationHash String
   issuedAt         DateTime @default(now())
 
-  student  Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  semester   Semester   @relation(fields: [semesterId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, semesterId])
+  @@index([universityId])
 }
 
 // ==========================================
@@ -774,6 +1186,7 @@ model Transcript {
 
 model FeeStructure {
   id             String   @id @default(cuid())
+  universityId   String
   programId      String
   semesterNumber Int
   tuitionFee     Int
@@ -784,24 +1197,33 @@ model FeeStructure {
   dueDate        DateTime
   createdAt      DateTime @default(now())
 
-  program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  program    Program    @relation(fields: [programId], references: [id], onDelete: Cascade)
 
   @@unique([programId, semesterNumber])
+  @@index([universityId])
 }
 
 model Scholarship {
   id              String   @id @default(cuid())
-  name            String   @unique
-  code            String   @unique
+  universityId    String
+  name            String
+  code            String
   discountPercent Int      @default(0)
   fixedAmount     Int      @default(0)
   criteria        String
   isActive        Boolean  @default(true)
   createdAt       DateTime @default(now())
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@unique([universityId, code])
+  @@index([universityId])
 }
 
 model FeeInvoice {
   id                  String        @id @default(cuid())
+  universityId        String
   invoiceNumber       String        @unique
   studentId           String
   semesterNumber      Int
@@ -823,14 +1245,16 @@ model FeeInvoice {
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
 
+  university    University     @relation(fields: [universityId], references: [id], onDelete: Cascade)
   student       Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
   paymentOrders PaymentOrder[]
 
-  @@index([studentId, status])
+  @@index([universityId, studentId, status])
 }
 
 model PaymentOrder {
   id                String                 @id @default(cuid())
+  universityId      String
   invoiceId         String
   studentId         String
   gatewayProvider   PaymentGatewayProvider @default(RAZORPAY)
@@ -839,7 +1263,7 @@ model PaymentOrder {
   amountInPaise     Int
   currency          String                 @default("INR")
   status            PaymentStatus          @default(CREATED)
-  method            String?                // UPI | CARD | NETBANKING | DD | NEFT | CASH
+  method            String?
   receiptNumber     String?                @unique
   webhookEventId    String?                @unique
   signatureVerified Boolean                @default(false)
@@ -847,8 +1271,11 @@ model PaymentOrder {
   paidAt            DateTime?
   createdAt         DateTime               @default(now())
 
-  invoice FeeInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  student Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  invoice    FeeInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, status])
 }
 
 // ==========================================
@@ -856,13 +1283,19 @@ model PaymentOrder {
 // ==========================================
 
 model HostelBlock {
-  id         String          @id @default(cuid())
-  name       String          @unique
-  genderType String          // BOYS | GIRLS
-  wardenName String
-  totalRooms Int
+  id           String          @id @default(cuid())
+  universityId String
+  name         String
+  genderType   String
+  wardenName   String
+  totalRooms   Int
+
+  university University      @relation(fields: [universityId], references: [id], onDelete: Cascade)
   rooms      HostelRoom[]
   visitors   HostelVisitor[]
+
+  @@unique([universityId, name])
+  @@index([universityId])
 }
 
 model HostelRoom {
@@ -896,17 +1329,22 @@ model HostelAllotment {
 }
 
 model TransportRoute {
-  id          String   @id @default(cuid())
-  routeCode   String   @unique
-  routeName   String
-  vehicleNo   String
-  driverName  String
-  driverPhone String
-  stops       String   // Comma-separated stops
-  semesterFee Int      @default(12000)
+  id           String   @id @default(cuid())
+  universityId String
+  routeCode    String
+  routeName    String
+  vehicleNo    String
+  driverName   String
+  driverPhone  String
+  stops        String
+  semesterFee  Int      @default(12000)
 
+  university    University              @relation(fields: [universityId], references: [id], onDelete: Cascade)
   subscriptions TransportSubscription[]
   maintenances  VehicleMaintenance[]
+
+  @@unique([universityId, routeCode])
+  @@index([universityId])
 }
 
 model TransportSubscription {
@@ -927,7 +1365,8 @@ model TransportSubscription {
 
 model LibraryBook {
   id              String   @id @default(cuid())
-  isbn            String   @unique
+  universityId    String
+  isbn            String
   title           String
   author          String
   publisher       String
@@ -937,7 +1376,11 @@ model LibraryBook {
   availableCopies Int      @default(5)
   createdAt       DateTime @default(now())
 
-  loans BookLoan[]
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  loans      BookLoan[]
+
+  @@unique([universityId, isbn])
+  @@index([universityId])
 }
 
 model BookLoan {
@@ -963,6 +1406,7 @@ model BookLoan {
 
 model PlacementDrive {
   id              String               @id @default(cuid())
+  universityId    String
   companyName     String
   roleTitle       String
   packageLpa      Float
@@ -971,12 +1415,15 @@ model PlacementDrive {
   deadline        DateTime
   minCgpa         Float                @default(7.0)
   maxBacklogs     Int                  @default(0)
-  allowedBranches String[]             // e.g. ["CSE", "ECE"]
+  allowedBranches String[]
   description     String
   status          PlacementDriveStatus @default(OPEN)
   createdAt       DateTime             @default(now())
 
+  university   University             @relation(fields: [universityId], references: [id], onDelete: Cascade)
   applications PlacementApplication[]
+
+  @@index([universityId, status])
 }
 
 model PlacementApplication {
@@ -1001,6 +1448,7 @@ model PlacementApplication {
 
 model CertificateRequest {
   id              String            @id @default(cuid())
+  universityId    String
   requestNumber   String            @unique
   studentId       String
   certificateType CertificateType
@@ -1015,30 +1463,38 @@ model CertificateRequest {
   remarks         String?
   createdAt       DateTime          @default(now())
 
-  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, status])
 }
 
 // ==========================================
-// 11. NOTIFICATIONS, AUDIT LOGS & HELPDESK
+// 11. NOTIFICATIONS, AUDIT LOGS, GRIEVANCES & HELPDESK
 // ==========================================
 
 model Announcement {
-  id        String               @id @default(cuid())
-  title     String
-  content   String
-  audience  String               @default("ALL") // ALL | FACULTY | STUDENTS | FINANCE | PLACEMENT
-  priority  AnnouncementPriority @default(NORMAL)
-  isPinned  Boolean              @default(false)
-  authorId  String
-  createdAt DateTime             @default(now())
+  id           String               @id @default(cuid())
+  universityId String?              // null => Platform-wide Super Admin announcement
+  title        String
+  content      String
+  audience     String               @default("ALL")
+  priority     AnnouncementPriority @default(NORMAL)
+  isPinned     Boolean              @default(false)
+  authorId     String
+  createdAt    DateTime             @default(now())
 
-  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  university University? @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  author     User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, createdAt])
 }
 
 model NotificationLog {
   id                String              @id @default(cuid())
+  universityId      String?
   channel           NotificationChannel
-  eventType         String              // ABSENCE_ALERT | SHORTAGE_WARNING | FEE_REMINDER | PAYMENT_RECEIPT | EXAM_RESULT | HALL_TICKET | PLACEMENT_DRIVE
+  eventType         String
   recipientName     String
   recipientEmail    String?
   recipientPhone    String?
@@ -1051,33 +1507,38 @@ model NotificationLog {
   errorMessage      String?
   createdAt         DateTime            @default(now())
 
-  @@index([channel, eventType, createdAt])
+  university University? @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, channel, eventType, createdAt])
 }
 
 model AuditLog {
-  id          String   @id @default(cuid())
-  actorId     String
-  actorEmail  String
-  actorRole   Role
-  action      String   // GRADE_UPDATED | FEE_WAIVER | ROLE_UPDATED | HALL_TICKET_EXEMPTED | CERTIFICATE_ISSUED | PAYMENT_VERIFIED
-  entityType  String
-  entityId    String
-  detailsJson Json
-  ipAddress   String?
-  createdAt   DateTime @default(now())
+  id           String   @id @default(cuid())
+  universityId String?
+  actorId      String
+  actorEmail   String
+  actorRole    Role
+  action       String
+  entityType   String
+  entityId     String
+  detailsJson  Json
+  ipAddress    String?
+  createdAt    DateTime @default(now())
 
-  actor User @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  university University? @relation(fields: [universityId], references: [id], onDelete: SetNull)
+  actor      User        @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
 
-  @@index([actorId, action, createdAt])
+  @@index([universityId, actorId, action, createdAt])
 }
 
 model HelpdeskTicket {
   id                 String       @id @default(cuid())
+  universityId       String
   ticketNumber       String       @unique
   studentId          String?
   raisedByUserId     String?
-  category           String       // ACADEMICS | HOSTEL | ACCOUNTS | TRANSPORT | IT_PORTAL | EXAM_CELL
-  priority           String       @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  category           String
+  priority           String       @default("MEDIUM")
   assignedDepartment String?
   subject            String
   description        String
@@ -1087,8 +1548,34 @@ model HelpdeskTicket {
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
-  student      Student? @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  raisedByUser User?    @relation(fields: [raisedByUserId], references: [id], onDelete: SetNull)
+  university   University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student      Student?   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  raisedByUser User?      @relation(fields: [raisedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([universityId, status])
+}
+
+model Grievance {
+  id              String          @id @default(cuid())
+  universityId    String
+  grievanceNo     String          @unique
+  studentId       String?
+  submittedById   String?
+  isAnonymous     Boolean         @default(false)
+  category        String          // ACADEMIC | EXAMINATION | HARASSMENT | HOSTEL | INFRASTRUCTURE | FINANCE | OTHER
+  subject         String
+  description     String
+  status          GrievanceStatus @default(OPEN)
+  assignedToName  String?
+  resolutionNotes String?
+  resolvedAt      DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  student    Student?   @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([universityId, status])
 }
 
 // ==========================================
@@ -1097,6 +1584,7 @@ model HelpdeskTicket {
 
 model AdmissionApplication {
   id               String          @id @default(cuid())
+  universityId     String
   applicationNo    String          @unique
   applicantName    String
   email            String
@@ -1115,8 +1603,14 @@ model AdmissionApplication {
   admissionFeePaid Boolean         @default(false)
   status           AdmissionStatus @default(SUBMITTED)
   remarks          String?
+  consentGivenAt   DateTime?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@unique([universityId, email, programId])
+  @@index([universityId, status])
 }
 
 model FacultyAttendance {
@@ -1148,13 +1642,19 @@ model AttendanceCorrectionRequest {
 }
 
 model AcademicEvent {
-  id          String   @id @default(cuid())
-  title       String
-  eventType   String   // HOLIDAY | EXAM | CONVOCATION | SEMESTER_BREAK | WORKSHOP
-  startDate   DateTime
-  endDate     DateTime
-  description String?
-  createdAt   DateTime @default(now())
+  id           String   @id @default(cuid())
+  universityId String
+  title        String
+  eventType    String   // HOLIDAY | EXAM | CONVOCATION | SEMESTER_BREAK | WORKSHOP | CULTURAL | SPORTS
+  startDate    DateTime
+  endDate      DateTime
+  location     String?
+  description  String?
+  createdAt    DateTime @default(now())
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+
+  @@index([universityId, startDate])
 }
 
 model LessonPlan {
@@ -1164,7 +1664,7 @@ model LessonPlan {
   topicTitle       String
   plannedDate      DateTime
   completedDate    DateTime?
-  status           String    @default("PLANNED") // PLANNED | IN_PROGRESS | COMPLETED
+  status           String    @default("PLANNED")
 
   courseOffering CourseOffering @relation(fields: [courseOfferingId], references: [id], onDelete: Cascade)
 }
@@ -1225,7 +1725,7 @@ model HostelAttendance {
   id        String   @id @default(cuid())
   studentId String
   date      DateTime
-  status    String   @default("PRESENT") // PRESENT | ABSENT | ON_LEAVE
+  status    String   @default("PRESENT")
   remarks   String?
   createdAt DateTime @default(now())
 
@@ -1265,12 +1765,12 @@ model VehicleMaintenance {
 model SalaryRecord {
   id         String    @id @default(cuid())
   facultyId  String
-  monthLabel String    // e.g., "November 2026"
+  monthLabel String
   basicPay   Int
   allowances Int
   deductions Int
   netSalary  Int
-  status     String    @default("PAID") // PENDING | PAID
+  status     String    @default("PAID")
   paidAt     DateTime?
   createdAt  DateTime  @default(now())
 
@@ -1297,15 +1797,17 @@ model ParentMessage {
 
 model InstitutionSetting {
   id                   String   @id @default(cuid())
-  key                  String   @unique @default("DEFAULT")
-  institutionName      String   @default("Vanguard Institute of Technology & Management")
-  shortName            String   @default("Vanguard University")
-  address              String   @default("Sector 14, Knowledge Corridor, Bengaluru 560103")
-  contactEmail         String   @default("registrar@vanguard.edu.in")
-  contactPhone         String   @default("+91-80-4100-2026")
+  universityId         String   @unique
+  institutionName      String
+  shortName            String
+  address              String
+  contactEmail         String
+  contactPhone         String
   academicYearLabel    String   @default("2026-2027")
   minAttendancePct     Int      @default(75)
   gradingRulesJson     Json
   notificationsEnabled Boolean  @default(true)
   updatedAt            DateTime @updatedAt
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
 }

@@ -2,10 +2,10 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Vanguard University ERP",
-    short_name: "Vanguard ERP",
+    name: "UNIVERSITY SMART STUDENT MANAGEMENT SYSTEM",
+    short_name: "UniSmart SMS",
     description:
-      "University & Higher-Education Enterprise Resource Planning & Student Management System",
+      "Multi-University Smart Student Management System with PostgreSQL tenant isolation, RBAC, and cryptographic verification.",
     start_url: "/dashboard",
     scope: "/",
     display: "standalone",

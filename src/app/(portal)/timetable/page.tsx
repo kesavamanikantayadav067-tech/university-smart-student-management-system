@@ -1,14 +1,15 @@
-import { requireUser } from "@/lib/rbac";
+import { requireTenantContext, TEACHING_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { TimetableClient } from "@/components/timetable/timetable-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function TimetablePage() {
-  const user = await requireUser();
+  const { user, universityId } = await requireTenantContext();
 
   const [slots, offerings] = await Promise.all([
     prisma.timetableSlot.findMany({
+      where: { universityId },
       orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
       include: {
         courseOffering: { include: { course: true } },
@@ -17,6 +18,7 @@ export default async function TimetablePage() {
       },
     }),
     prisma.courseOffering.findMany({
+      where: { universityId },
       include: {
         course: true,
         section: { include: { semester: true } },
@@ -27,7 +29,7 @@ export default async function TimetablePage() {
 
   return (
     <TimetableClient
-      canEdit={user.role === "SUPER_ADMIN" || user.role === "FACULTY"}
+      canEdit={TEACHING_ROLES.includes(user.role)}
       slots={slots.map((s) => ({
         id: s.id,
         dayOfWeek: s.dayOfWeek,

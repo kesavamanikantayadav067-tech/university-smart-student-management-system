@@ -1,4 +1,4 @@
-import { HOSTEL_STAFF_ROLES, requireRole, TRANSPORT_STAFF_ROLES } from "@/lib/rbac";
+import { HOSTEL_STAFF_ROLES, requireTenantContext, TRANSPORT_STAFF_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { CampusClient } from "@/components/campus/campus-client";
 
@@ -6,39 +6,59 @@ export const dynamic = "force-dynamic";
 
 export default async function CampusPage() {
   const allowed = Array.from(new Set([...HOSTEL_STAFF_ROLES, ...TRANSPORT_STAFF_ROLES, "STUDENT" as const]));
-  const user = await requireRole(allowed);
+  const { user, universityId } = await requireTenantContext(allowed);
   const canManage = HOSTEL_STAFF_ROLES.includes(user.role) || TRANSPORT_STAFF_ROLES.includes(user.role);
   const isStudent = user.role === "STUDENT";
 
   const [blocks, allotments, routes, transportSubs, students, visitors, maintenances] = await Promise.all([
-    prisma.hostelBlock.findMany({ include: { rooms: { orderBy: { roomNumber: "asc" } } } }),
+    prisma.hostelBlock.findMany({ where: { universityId }, include: { rooms: { orderBy: { roomNumber: "asc" } } } }),
     prisma.hostelAllotment.findMany({
-      where: { isActive: true, ...(isStudent && user.studentId ? { studentId: user.studentId } : {}) },
+      where: {
+        isActive: true,
+        student: { universityId },
+        ...(isStudent && user.studentId ? { studentId: user.studentId } : {}),
+      },
       include: {
         student: { include: { user: { select: { name: true } } } },
         room: { include: { block: true } },
       },
     }),
-    prisma.transportRoute.findMany({ include: { _count: { select: { subscriptions: true } } } }),
+    prisma.transportRoute.findMany({
+      where: { universityId },
+      include: { _count: { select: { subscriptions: true } } },
+    }),
     prisma.transportSubscription.findMany({
-      where: { isActive: true, ...(isStudent && user.studentId ? { studentId: user.studentId } : {}) },
+      where: {
+        isActive: true,
+        student: { universityId },
+        ...(isStudent && user.studentId ? { studentId: user.studentId } : {}),
+      },
       include: {
         student: { include: { user: { select: { name: true } } } },
         route: true,
       },
     }),
     canManage
-      ? prisma.student.findMany({ take: 30, orderBy: { enrollmentNo: "asc" }, include: { user: { select: { name: true } } } })
+      ? prisma.student.findMany({
+          where: { universityId },
+          take: 50,
+          orderBy: { enrollmentNo: "asc" },
+          include: { user: { select: { name: true } } },
+        })
       : Promise.resolve([]),
     prisma.hostelVisitor.findMany({
-      where: isStudent && user.studentId ? { studentId: user.studentId } : {},
+      where: {
+        block: { universityId },
+        ...(isStudent && user.studentId ? { studentId: user.studentId } : {}),
+      },
       orderBy: { checkInAt: "desc" },
-      take: 15,
+      take: 20,
       include: { block: true, student: { include: { user: { select: { name: true } } } } },
     }),
     prisma.vehicleMaintenance.findMany({
+      where: { route: { universityId } },
       orderBy: { serviceDate: "desc" },
-      take: 15,
+      take: 20,
       include: { route: true },
     }),
   ]);

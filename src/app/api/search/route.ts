@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
   const session = await auth();
@@ -13,13 +14,29 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ students: [], courses: [], invoices: [], drives: [] });
   }
 
+  // SUPER_ADMIN without active Support Access Grant only searches universities
+  if (session.user.role === "SUPER_ADMIN") {
+    const tenant = await resolveAuthorizedTenant(session.user);
+    if (!tenant) {
+      return NextResponse.json({ students: [], courses: [], invoices: [], drives: [] });
+    }
+  }
+
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ students: [], courses: [], invoices: [], drives: [] });
+  }
+
   const isStudent = session.user.role === "STUDENT";
+  const isParent = session.user.role === "PARENT";
+  const uniWhere = { universityId: tenant.universityId };
 
   const [students, courses, invoices, drives] = await Promise.all([
-    isStudent
+    isStudent || isParent
       ? []
       : prisma.student.findMany({
           where: {
+            ...uniWhere,
             OR: [
               { enrollmentNo: { contains: q, mode: "insensitive" } },
               { user: { name: { contains: q, mode: "insensitive" } } },
@@ -34,6 +51,7 @@ export async function GET(req: NextRequest) {
         }),
     prisma.course.findMany({
       where: {
+        ...uniWhere,
         OR: [
           { code: { contains: q, mode: "insensitive" } },
           { title: { contains: q, mode: "insensitive" } },
@@ -44,13 +62,24 @@ export async function GET(req: NextRequest) {
     isStudent
       ? prisma.feeInvoice.findMany({
           where: {
+            ...uniWhere,
             studentId: session.user.studentId ?? "__none__",
+            invoiceNumber: { contains: q, mode: "insensitive" },
+          },
+          take: 5,
+        })
+      : isParent
+      ? prisma.feeInvoice.findMany({
+          where: {
+            ...uniWhere,
+            student: { parentId: session.user.parentId ?? "__none__" },
             invoiceNumber: { contains: q, mode: "insensitive" },
           },
           take: 5,
         })
       : prisma.feeInvoice.findMany({
           where: {
+            ...uniWhere,
             OR: [
               { invoiceNumber: { contains: q, mode: "insensitive" } },
               { student: { enrollmentNo: { contains: q, mode: "insensitive" } } },
@@ -61,6 +90,7 @@ export async function GET(req: NextRequest) {
         }),
     prisma.placementDrive.findMany({
       where: {
+        ...uniWhere,
         OR: [
           { companyName: { contains: q, mode: "insensitive" } },
           { roleTitle: { contains: q, mode: "insensitive" } },

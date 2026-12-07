@@ -21,6 +21,7 @@ export default async function VerifyStudentPage({
   const student = await prisma.student.findUnique({
     where: { enrollmentNo: decodeURIComponent(enrollmentNo) },
     include: {
+      university: { select: { name: true, shortName: true, code: true, logoUrl: true } },
       user: { select: { name: true, email: true } },
       program: { include: { department: true } },
       batch: true,
@@ -59,12 +60,20 @@ export default async function VerifyStudentPage({
         <CardHeader className="border-b border-border">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-                <GraduationCap className="h-6 w-6" />
-              </div>
+              {student.university.logoUrl ? (
+                <img
+                  src={student.university.logoUrl}
+                  alt={student.university.name}
+                  className="h-11 w-11 rounded-xl border object-cover bg-white p-0.5"
+                />
+              ) : (
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+                  <GraduationCap className="h-6 w-6" />
+                </div>
+              )}
               <div>
-                <CardTitle className="text-lg">Vanguard University Identity Verification</CardTitle>
-                <CardDescription>Tamper-Evident HMAC-SHA256 Digital ID Check</CardDescription>
+                <CardTitle className="text-lg">{student.university.name}</CardTitle>
+                <CardDescription>Tamper-Evident HMAC-SHA256 Digital ID Check ({student.university.code})</CardDescription>
               </div>
             </div>
             {isCryptographicallyValid ? (
@@ -81,15 +90,27 @@ export default async function VerifyStudentPage({
           </div>
         </CardHeader>
         <CardContent className="pt-6 space-y-5">
+          <div className="flex items-center gap-4">
+            {student.photoUrl && (
+              <img
+                src={student.photoUrl}
+                alt={student.user.name}
+                className="h-20 w-20 rounded-xl border border-border object-cover shrink-0"
+              />
+            )}
+            <div className="grid gap-3 sm:grid-cols-2 text-sm flex-1">
+              <div className="rounded-lg border border-border p-3 bg-muted/30">
+                <p className="text-xs text-muted-foreground">Student Name</p>
+                <p className="font-semibold mt-0.5">{student.user.name}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3 bg-muted/30">
+                <p className="text-xs text-muted-foreground">Enrollment Number</p>
+                <p className="font-mono font-semibold mt-0.5">{student.enrollmentNo}</p>
+              </div>
+            </div>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2 text-sm">
-            <div className="rounded-lg border border-border p-3 bg-muted/30">
-              <p className="text-xs text-muted-foreground">Student Name</p>
-              <p className="font-semibold mt-0.5">{student.user.name}</p>
-            </div>
-            <div className="rounded-lg border border-border p-3 bg-muted/30">
-              <p className="text-xs text-muted-foreground">Enrollment Number</p>
-              <p className="font-mono font-semibold mt-0.5">{student.enrollmentNo}</p>
-            </div>
             <div className="rounded-lg border border-border p-3 bg-muted/30">
               <p className="text-xs text-muted-foreground">APAAR / ABC ID</p>
               <p className="font-mono font-semibold mt-0.5">{student.apaarAbcId}</p>
@@ -99,9 +120,10 @@ export default async function VerifyStudentPage({
               <p className="font-semibold mt-0.5">{student.status}</p>
             </div>
             <div className="rounded-lg border border-border p-3 bg-muted/30 sm:col-span-2">
-              <p className="text-xs text-muted-foreground">Academic Program & Batch</p>
+              <p className="text-xs text-muted-foreground">Academic Program &amp; Batch</p>
               <p className="font-semibold mt-0.5">
-                {student.program.name} ({student.program.department.code}) • Batch {student.batch.name} • Sem {student.currentSemester} Sec {student.section.name}
+                {student.program.name} ({student.program.department.code}) • Batch {student.batch.name} • Sem{" "}
+                {student.currentSemester} Sec {student.section.name}
               </p>
             </div>
           </div>
@@ -116,16 +138,15 @@ export default async function VerifyStudentPage({
                 HMAC-SHA256: {providedSig}
               </p>
               <p className="text-muted-foreground mt-1">
-                Admission Date: {formatDate(student.admissionDate)} • Verified against Vanguard University Registrar DB.
+                Admission Date: {formatDate(student.admissionDate)} • Verified against {student.university.shortName} Registrar DB.
               </p>
             </div>
           </div>
 
-          <div className="flex justify-between items-center pt-2">
+          <div className="text-center">
             <Link href="/login" className="text-xs text-primary hover:underline inline-flex items-center gap-1">
-              <ArrowLeft className="h-3.5 w-3.5" /> Go to ERP Portal
+              <ArrowLeft className="h-3.5 w-3.5" /> Portal Sign In
             </Link>
-            <span className="text-[11px] font-mono text-muted-foreground">VU-2026-REGISTRAR</span>
           </div>
         </CardContent>
       </Card>

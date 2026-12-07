@@ -1,15 +1,16 @@
-import { EXECUTIVE_ADMIN_ROLES, requireRole } from "@/lib/rbac";
+import { PLACEMENT_STAFF_ROLES, requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { PlacementsClient } from "@/components/placements/placements-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function PlacementsPage() {
-  const user = await requireRole([...EXECUTIVE_ADMIN_ROLES, "PLACEMENT_OFFICER", "STUDENT"]);
+  const { user, universityId } = await requireTenantContext([...PLACEMENT_STAFF_ROLES, "STUDENT"]);
   const isStudent = user.role === "STUDENT";
 
   const [drives, student] = await Promise.all([
     prisma.placementDrive.findMany({
+      where: { universityId },
       orderBy: { driveDate: "asc" },
       include: {
         applications: {
@@ -18,8 +19,8 @@ export default async function PlacementsPage() {
       },
     }),
     isStudent && user.studentId
-      ? prisma.student.findUnique({
-          where: { id: user.studentId },
+      ? prisma.student.findFirst({
+          where: { id: user.studentId, universityId },
           include: { program: { include: { department: true } } },
         })
       : Promise.resolve(null),

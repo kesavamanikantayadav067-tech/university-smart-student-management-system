@@ -1,43 +1,72 @@
-import { EXECUTIVE_ADMIN_ROLES, requireRole, TEACHING_ROLES } from "@/lib/rbac";
+import { requireTenantContext, TEACHING_ROLES, UNIVERSITY_ADMIN_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { AcademicsClient } from "@/components/academics/academics-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function AcademicsPage() {
-  const user = await requireRole(TEACHING_ROLES);
+  const tenant = await requireTenantContext(TEACHING_ROLES);
+  const { user, universityId } = tenant;
 
-  const [schools, departments, programs, courses, faculty, leaves, events, lessonPlans, offerings, salaries] = await Promise.all([
-    prisma.facultySchool.findMany(),
-    prisma.department.findMany({ include: { facultySchool: true } }),
-    prisma.program.findMany(),
-    prisma.course.findMany({ include: { department: true }, orderBy: { code: "asc" } }),
-    prisma.facultyProfile.findMany({
-      include: {
-        user: { select: { name: true } },
-        department: { select: { code: true } },
-        _count: { select: { courseOfferings: true, timetableSlots: true } },
-      },
-    }),
-    prisma.facultyLeaveRequest.findMany({
-      include: { faculty: { include: { user: { select: { name: true } } } } },
-      orderBy: { createdAt: "desc" },
-    }),
-    prisma.academicEvent.findMany({ orderBy: { startDate: "asc" } }),
-    prisma.lessonPlan.findMany({
-      include: { courseOffering: { include: { course: true } } },
-      orderBy: [{ unitNumber: "asc" }],
-    }),
-    prisma.courseOffering.findMany({ include: { course: true, section: true } }),
-    prisma.salaryRecord.findMany({
-      include: { faculty: { include: { user: { select: { name: true } } } } },
-      orderBy: { createdAt: "desc" },
-    }),
-  ]);
+  const [schools, departments, programs, batches, semesters, sections, courses, faculty, leaves, events, lessonPlans, offerings, salaries] =
+    await Promise.all([
+      prisma.facultySchool.findMany({ where: { universityId }, orderBy: { name: "asc" } }),
+      prisma.department.findMany({ where: { universityId }, include: { facultySchool: true }, orderBy: { name: "asc" } }),
+      prisma.program.findMany({ where: { universityId }, include: { department: true }, orderBy: { name: "asc" } }),
+      prisma.academicBatch.findMany({
+        where: { universityId },
+        include: { program: true },
+        orderBy: { startYear: "desc" },
+      }),
+      prisma.semester.findMany({
+        where: { universityId },
+        include: { batch: { include: { program: true } } },
+        orderBy: { semesterNumber: "asc" },
+      }),
+      prisma.section.findMany({
+        where: { universityId },
+        include: { semester: { include: { batch: { include: { program: true } } } } },
+        orderBy: { name: "asc" },
+      }),
+      prisma.course.findMany({ where: { universityId }, include: { department: true }, orderBy: { code: "asc" } }),
+      prisma.facultyProfile.findMany({
+        where: { universityId },
+        include: {
+          user: { select: { name: true } },
+          department: { select: { code: true } },
+          _count: { select: { courseOfferings: true, timetableSlots: true } },
+        },
+      }),
+      prisma.facultyLeaveRequest.findMany({
+        where: { faculty: { universityId } },
+        include: { faculty: { include: { user: { select: { name: true } } } } },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.academicEvent.findMany({ where: { universityId }, orderBy: { startDate: "asc" } }),
+      prisma.lessonPlan.findMany({
+        where: { courseOffering: { universityId } },
+        include: { courseOffering: { include: { course: true } } },
+        orderBy: [{ unitNumber: "asc" }],
+      }),
+      prisma.courseOffering.findMany({
+        where: { universityId },
+        include: {
+          course: true,
+          section: true,
+          semester: true,
+          faculty: { include: { user: { select: { name: true } } } },
+        },
+      }),
+      prisma.salaryRecord.findMany({
+        where: { faculty: { universityId } },
+        include: { faculty: { include: { user: { select: { name: true } } } } },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
 
   return (
     <AcademicsClient
-      isAdmin={EXECUTIVE_ADMIN_ROLES.includes(user.role)}
+      isAdmin={UNIVERSITY_ADMIN_ROLES.includes(user.role) || tenant.isSupportAccess}
       isFaculty={user.role === "FACULTY" || user.role === "DEPARTMENT_HEAD"}
       data={{
         schools,
@@ -48,7 +77,32 @@ export default async function AcademicsPage() {
           hodName: d.hodName,
           schoolName: d.facultySchool.name,
         })),
-        programs,
+        programs: programs.map((p) => ({
+          id: p.id,
+          name: p.name,
+          code: p.code,
+          degreeLevel: p.degreeLevel,
+          totalCreditsRequired: p.totalCreditsRequired,
+          departmentCode: p.department.code,
+        })),
+        batches: batches.map((b) => ({
+          id: b.id,
+          name: b.name,
+          startYear: b.startYear,
+          endYear: b.endYear,
+          programCode: b.program.code,
+        })),
+        semesters: semesters.map((s) => ({
+          id: s.id,
+          label: s.label,
+          semesterNumber: s.semesterNumber,
+          batchLabel: `${s.batch.program.code} (${s.batch.name})`,
+        })),
+        sections: sections.map((sec) => ({
+          id: sec.id,
+          semesterId: sec.semesterId,
+          label: `${sec.semester.batch.program.code} ${sec.semester.label} • Sec ${sec.name}`,
+        })),
         courses: courses.map((c) => ({
           id: c.id,
           code: c.code,
@@ -97,6 +151,8 @@ export default async function AcademicsPage() {
         offerings: offerings.map((o) => ({
           id: o.id,
           label: `${o.course.code} — Sec ${o.section.name}`,
+          facultyName: o.faculty.user.name,
+          semesterLabel: o.semester.label,
         })),
         salaries: salaries.map((s) => ({
           id: s.id,

@@ -3,26 +3,31 @@
 import { revalidatePath } from "next/cache";
 import { CertificateStatus, CertificateType, Role, TicketStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { assertRoleAction } from "@/lib/rbac";
+import {
+  assertTenantAction,
+  assertTenantOwnership,
+  UNIVERSITY_ADMIN_ROLES,
+} from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 
 export async function requestCertificateAction(input: {
   certificateType: CertificateType;
   purpose: string;
 }) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
+  const tenant = await assertTenantAction([Role.STUDENT]);
+  if (!tenant.user.studentId) throw new Error("Student profile missing.");
 
   const [unpaidInvoices, overdueBooks] = await Promise.all([
     prisma.feeInvoice.count({
       where: {
-        studentId: actor.studentId,
+        universityId: tenant.universityId,
+        studentId: tenant.user.studentId,
         status: { in: ["PENDING", "PARTIAL", "OVERDUE"] },
       },
     }),
     prisma.bookLoan.count({
       where: {
-        studentId: actor.studentId,
+        studentId: tenant.user.studentId,
         status: { in: ["ISSUED", "OVERDUE"] },
       },
     }),
@@ -34,8 +39,9 @@ export async function requestCertificateAction(input: {
 
   const req = await prisma.certificateRequest.create({
     data: {
-      requestNumber: `CERT-2026-${Date.now().toString().slice(-5)}`,
-      studentId: actor.studentId,
+      universityId: tenant.universityId,
+      requestNumber: `CERT-${Date.now().toString().slice(-7)}`,
+      studentId: tenant.user.studentId,
       certificateType: input.certificateType,
       purpose: input.purpose,
       accountsCleared,
@@ -57,14 +63,25 @@ export async function requestCertificateAction(input: {
 }
 
 export async function issueCertificateAction(requestId: string) {
-  const actor = await assertRoleAction([Role.SUPER_ADMIN, Role.FINANCE_OFFICER]);
-  const cert = await prisma.certificateRequest.findUnique({ where: { id: requestId } });
+  const tenant = await assertTenantAction([
+    ...UNIVERSITY_ADMIN_ROLES,
+    Role.FINANCE_OFFICER,
+    Role.EXAM_CONTROLLER,
+  ]);
+  const cert = await prisma.certificateRequest.findUnique({
+    where: { id: requestId },
+    include: { university: { select: { code: true } } },
+  });
   if (!cert) throw new Error("Certificate request not found.");
+  await assertTenantOwnership(cert.universityId, tenant.universityId, tenant.user, "Certificate");
 
-  // Re-verify live No-Dues clearance across Accounts & Library
   const [unpaid, loans] = await Promise.all([
     prisma.feeInvoice.count({
-      where: { studentId: cert.studentId, status: { in: ["OVERDUE", "PENDING", "PARTIAL"] } },
+      where: {
+        universityId: tenant.universityId,
+        studentId: cert.studentId,
+        status: { in: ["OVERDUE", "PENDING", "PARTIAL"] },
+      },
     }),
     prisma.bookLoan.count({
       where: { studentId: cert.studentId, status: "OVERDUE" },
@@ -77,7 +94,8 @@ export async function issueCertificateAction(requestId: string) {
     );
   }
 
-  const issuedCode = `${cert.certificateType.slice(0, 3)}-VU-2026-${Date.now().toString().slice(-4)}`;
+  const uniCode = cert.university.code.replace(/[^A-Z0-9]/gi, "").toUpperCase();
+  const issuedCode = `${cert.certificateType.slice(0, 3)}-${uniCode}-${Date.now().toString().slice(-5)}`;
   const updated = await prisma.certificateRequest.update({
     where: { id: requestId },
     data: {
@@ -87,15 +105,16 @@ export async function issueCertificateAction(requestId: string) {
       status: CertificateStatus.ISSUED,
       issuedCode,
       issuedAt: new Date(),
-      reviewedById: actor.id,
+      reviewedById: tenant.user.id,
       remarks: "Issued after full No-Dues Clearance.",
     },
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "CERTIFICATE_ISSUED",
     entityType: "CertificateRequest",
     entityId: updated.id,
@@ -111,13 +130,13 @@ export async function createHelpdeskTicketAction(input: {
   subject: string;
   description: string;
 }) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
-
+  const tenant = await assertTenantAction([Role.STUDENT, Role.PARENT, Role.FACULTY]);
   const ticket = await prisma.helpdeskTicket.create({
     data: {
-      ticketNumber: `TKT-2026-${Date.now().toString().slice(-4)}`,
-      studentId: actor.studentId,
+      universityId: tenant.universityId,
+      ticketNumber: `TKT-${Date.now().toString().slice(-6)}`,
+      studentId: tenant.user.studentId ?? null,
+      raisedByUserId: tenant.user.id,
       category: input.category,
       subject: input.subject,
       description: input.description,
@@ -128,15 +147,25 @@ export async function createHelpdeskTicketAction(input: {
 }
 
 export async function resolveHelpdeskTicketAction(ticketId: string, resolution: string) {
-  const actor = await assertRoleAction([Role.SUPER_ADMIN, Role.PLACEMENT_OFFICER, Role.FINANCE_OFFICER]);
+  const tenant = await assertTenantAction([
+    ...UNIVERSITY_ADMIN_ROLES,
+    Role.FINANCE_OFFICER,
+    Role.RECEPTIONIST,
+    Role.HR_MANAGER,
+  ]);
+  const existing = await prisma.helpdeskTicket.findUnique({ where: { id: ticketId } });
+  if (!existing) throw new Error("Ticket not found.");
+  await assertTenantOwnership(existing.universityId, tenant.universityId, tenant.user, "HelpdeskTicket");
+
   await prisma.helpdeskTicket.update({
     where: { id: ticketId },
     data: { status: TicketStatus.RESOLVED, resolution },
   });
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "HELPDESK_RESOLVED",
     entityType: "HelpdeskTicket",
     entityId: ticketId,

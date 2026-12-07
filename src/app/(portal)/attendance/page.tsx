@@ -1,4 +1,4 @@
-import { requireRole, TEACHING_ROLES } from "@/lib/rbac";
+import { requireTenantContext, TEACHING_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats } from "@/lib/utils";
 import { AttendanceClient } from "@/components/attendance/attendance-client";
@@ -6,19 +6,22 @@ import { AttendanceClient } from "@/components/attendance/attendance-client";
 export const dynamic = "force-dynamic";
 
 export default async function AttendancePage() {
-  const user = await requireRole([...TEACHING_ROLES, "STUDENT"]);
-
+  const { user, universityId } = await requireTenantContext([...TEACHING_ROLES, "STUDENT", "RECEPTIONIST"]);
   const isStaff = TEACHING_ROLES.includes(user.role);
 
   const [offerings, condonations, corrections, facultyList, facultyAttendances] = await Promise.all([
     isStaff
       ? prisma.courseOffering.findMany({
-          where: user.role === "FACULTY" && user.facultyId ? { facultyId: user.facultyId } : {},
+          where: {
+            universityId,
+            ...(user.role === "FACULTY" && user.facultyId ? { facultyId: user.facultyId } : {}),
+          },
           include: {
             course: true,
             section: {
               include: {
                 students: {
+                  where: { universityId },
                   orderBy: { enrollmentNo: "asc" },
                   include: {
                     user: { select: { name: true } },
@@ -31,7 +34,10 @@ export default async function AttendancePage() {
         })
       : Promise.resolve([]),
     prisma.medicalCondonation.findMany({
-      where: !isStaff && user.studentId ? { studentId: user.studentId } : {},
+      where: {
+        courseOffering: { universityId },
+        ...(!isStaff && user.studentId ? { studentId: user.studentId } : {}),
+      },
       orderBy: { createdAt: "desc" },
       include: {
         student: { include: { user: { select: { name: true } } } },
@@ -39,7 +45,10 @@ export default async function AttendancePage() {
       },
     }),
     prisma.attendanceCorrectionRequest.findMany({
-      where: !isStaff && user.studentId ? { studentId: user.studentId } : {},
+      where: {
+        courseOffering: { universityId },
+        ...(!isStaff && user.studentId ? { studentId: user.studentId } : {}),
+      },
       orderBy: { createdAt: "desc" },
       include: {
         student: { include: { user: { select: { name: true } } } },
@@ -48,13 +57,15 @@ export default async function AttendancePage() {
     }),
     isStaff
       ? prisma.facultyProfile.findMany({
+          where: { universityId },
           include: { user: { select: { name: true } }, department: { select: { code: true } } },
         })
       : Promise.resolve([]),
     isStaff
       ? prisma.facultyAttendance.findMany({
+          where: { faculty: { universityId } },
           orderBy: { date: "desc" },
-          take: 20,
+          take: 25,
           include: { faculty: { include: { user: { select: { name: true } } } } },
         })
       : Promise.resolve([]),
@@ -73,7 +84,7 @@ export default async function AttendancePage() {
 
   if (!isStaff && user.studentId) {
     const enrollments = await prisma.courseEnrollment.findMany({
-      where: { studentId: user.studentId },
+      where: { studentId: user.studentId, courseOffering: { universityId } },
       include: {
         courseOffering: {
           include: {
@@ -115,6 +126,7 @@ export default async function AttendancePage() {
             id: st.id,
             name: st.user.name,
             enrollmentNo: st.enrollmentNo,
+            photoUrl: st.photoUrl,
             attendancePct: stats.percentage,
             isShortage: stats.isShortage,
           };

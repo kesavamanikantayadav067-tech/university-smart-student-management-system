@@ -8,6 +8,7 @@ import { logAudit } from "@/lib/audit";
 import { buildFeeReceiptPdf } from "@/lib/pdf";
 import { NotificationService } from "@/lib/notifications";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { assertTenantOwnership, resolveAuthorizedTenant } from "@/lib/rbac";
 
 const verifySchema = z.object({
   gatewayOrderId: z.string().min(1),
@@ -20,6 +21,10 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const ip = getClientIp(req.headers);
@@ -36,6 +41,18 @@ export async function POST(req: NextRequest) {
   const order = await prisma.paymentOrder.findUnique({
     where: { gatewayOrderId: parsed.data.gatewayOrderId },
     include: {
+      university: {
+        select: {
+          code: true,
+          name: true,
+          shortName: true,
+          logoUrl: true,
+          razorpayKeyId: true,
+          razorpayKeySecret: true,
+          stripePublishableKey: true,
+          stripeSecretKey: true,
+        },
+      },
       invoice: true,
       student: {
         include: {
@@ -49,6 +66,7 @@ export async function POST(req: NextRequest) {
   if (!order) {
     return NextResponse.json({ error: "Payment order not found" }, { status: 404 });
   }
+  await assertTenantOwnership(order.universityId, tenant.universityId, session.user, "Payment.Verify");
 
   if (order.status === PaymentStatus.CAPTURED) {
     return NextResponse.json({
@@ -61,7 +79,7 @@ export async function POST(req: NextRequest) {
 
   const adapter = getPaymentAdapter(order.gatewayProvider);
   const payload = `${parsed.data.gatewayOrderId}|${parsed.data.gatewayPaymentId}`;
-  const isValid = adapter.verifySignature(payload, parsed.data.signature);
+  const isValid = adapter.verifySignature(payload, parsed.data.signature, order.university);
 
   if (!isValid) {
     await prisma.paymentOrder.update({
@@ -75,7 +93,7 @@ export async function POST(req: NextRequest) {
   }
 
   const paidInr = Math.round(order.amountInPaise / 100);
-  const receiptNumber = `RCPT-VU-2026-${Date.now().toString().slice(-6)}`;
+  const receiptNumber = `RCPT-${order.university.code}-${Date.now().toString().slice(-6)}`;
 
   const result = await prisma.$transaction(async (tx) => {
     const updatedOrder = await tx.paymentOrder.update({
@@ -92,9 +110,7 @@ export async function POST(req: NextRequest) {
 
     const newPaidAmount = order.invoice.paidAmount + paidInr;
     const newStatus =
-      newPaidAmount >= order.invoice.totalAmount
-        ? InvoiceStatus.PAID
-        : InvoiceStatus.PARTIAL;
+      newPaidAmount >= order.invoice.totalAmount ? InvoiceStatus.PAID : InvoiceStatus.PARTIAL;
 
     const updatedInvoice = await tx.feeInvoice.update({
       where: { id: order.invoiceId },
@@ -104,10 +120,10 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Unlock Hall Ticket if student has no other overdue invoices and no attendance block
     if (newStatus === InvoiceStatus.PAID) {
       await tx.hallTicket.updateMany({
         where: {
+          universityId: tenant.universityId,
           studentId: order.studentId,
           blockReason: { contains: "Overdue" },
         },
@@ -122,6 +138,7 @@ export async function POST(req: NextRequest) {
   });
 
   await logAudit({
+    universityId: tenant.universityId,
     actorId: session.user.id,
     actorEmail: session.user.email,
     actorRole: session.user.role,
@@ -140,6 +157,8 @@ export async function POST(req: NextRequest) {
 
   try {
     const pdfBytes = await buildFeeReceiptPdf({
+      universityName: order.university.name,
+      universityLogoUrl: order.university.logoUrl,
       receiptNumber,
       invoiceNumber: order.invoice.invoiceNumber,
       studentName: order.student.user.name,
@@ -163,6 +182,8 @@ export async function POST(req: NextRequest) {
     });
 
     await NotificationService.triggerPaymentReceipt({
+      universityId: tenant.universityId,
+      universityName: order.university.shortName,
       studentName: order.student.user.name,
       enrollmentNo: order.student.enrollmentNo,
       studentEmail: order.student.user.email,

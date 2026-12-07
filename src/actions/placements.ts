@@ -3,7 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { PlacementAppStatus, PlacementDriveStatus, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { assertRoleAction } from "@/lib/rbac";
+import {
+  assertTenantAction,
+  assertTenantOwnership,
+  PLACEMENT_STAFF_ROLES,
+} from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 import { NotificationService } from "@/lib/notifications";
 import { formatDate } from "@/lib/utils";
@@ -20,9 +24,10 @@ export async function createPlacementDriveAction(input: {
   allowedBranches: string[];
   description: string;
 }) {
-  const actor = await assertRoleAction([Role.SUPER_ADMIN, Role.PLACEMENT_OFFICER]);
+  const tenant = await assertTenantAction(PLACEMENT_STAFF_ROLES);
   const drive = await prisma.placementDrive.create({
     data: {
+      universityId: tenant.universityId,
       companyName: input.companyName,
       roleTitle: input.roleTitle,
       packageLpa: input.packageLpa,
@@ -37,9 +42,9 @@ export async function createPlacementDriveAction(input: {
     },
   });
 
-  // Notify eligible students automatically
   const eligibleStudents = await prisma.student.findMany({
     where: {
+      universityId: tenant.universityId,
       status: "ACTIVE",
       cgpa: { gte: input.minCgpa },
       activeBacklogs: { lte: input.maxBacklogs },
@@ -49,12 +54,13 @@ export async function createPlacementDriveAction(input: {
         },
       },
     },
-    take: 15,
+    take: 25,
     include: { user: { select: { name: true, email: true } } },
   });
 
   for (const st of eligibleStudents) {
     await NotificationService.triggerPlacementDriveAlert({
+      universityId: tenant.universityId,
       studentName: st.user.name,
       studentEmail: st.user.email,
       studentPhone: st.phone,
@@ -66,9 +72,10 @@ export async function createPlacementDriveAction(input: {
   }
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "PLACEMENT_DRIVE_CREATED",
     entityType: "PlacementDrive",
     entityId: drive.id,
@@ -81,18 +88,20 @@ export async function createPlacementDriveAction(input: {
 }
 
 export async function applyPlacementDriveAction(driveId: string, resumeUrl?: string) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
+  const tenant = await assertTenantAction([Role.STUDENT]);
+  if (!tenant.user.studentId) throw new Error("Student profile missing.");
 
   const [drive, student] = await Promise.all([
     prisma.placementDrive.findUnique({ where: { id: driveId } }),
     prisma.student.findUnique({
-      where: { id: actor.studentId },
+      where: { id: tenant.user.studentId },
       include: { program: { include: { department: true } } },
     }),
   ]);
 
   if (!drive || !student) throw new Error("Drive or student not found.");
+  await assertTenantOwnership(drive.universityId, tenant.universityId, tenant.user, "PlacementDrive");
+
   if (drive.status !== PlacementDriveStatus.OPEN) {
     throw new Error("Applications are closed for this drive.");
   }
@@ -103,14 +112,14 @@ export async function applyPlacementDriveAction(driveId: string, resumeUrl?: str
     throw new Error(`Ineligible: Max ${drive.maxBacklogs} active backlogs allowed (yours: ${student.activeBacklogs}).`);
   }
   if (!drive.allowedBranches.includes(student.program.department.code)) {
-    throw new Error(`Ineligible: Branch ${student.program.department.code} not in allowed branches (${drive.allowedBranches.join(", ")}).`);
+    throw new Error(`Ineligible: Branch ${student.program.department.code} not in allowed branches.`);
   }
 
   const app = await prisma.placementApplication.create({
     data: {
       driveId,
       studentId: student.id,
-      resumeUrl: resumeUrl || `https://vanguard.edu.in/resumes/${student.enrollmentNo.toLowerCase()}.pdf`,
+      resumeUrl: resumeUrl || null,
     },
   });
 
@@ -123,16 +132,24 @@ export async function updatePlacementApplicationStatusAction(
   status: PlacementAppStatus,
   remarks?: string
 ) {
-  const actor = await assertRoleAction([Role.SUPER_ADMIN, Role.PLACEMENT_OFFICER]);
+  const tenant = await assertTenantAction(PLACEMENT_STAFF_ROLES);
+  const existing = await prisma.placementApplication.findUnique({
+    where: { id: applicationId },
+    include: { drive: true },
+  });
+  if (!existing) throw new Error("Application not found.");
+  await assertTenantOwnership(existing.drive.universityId, tenant.universityId, tenant.user, "PlacementApp");
+
   const app = await prisma.placementApplication.update({
     where: { id: applicationId },
     data: { status, remarks },
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "PLACEMENT_STATUS_UPDATED",
     entityType: "PlacementApplication",
     entityId: applicationId,

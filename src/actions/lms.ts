@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { MaterialType, Role, SubmissionStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { assertRoleAction, TEACHING_ROLES } from "@/lib/rbac";
+import { assertTenantAction, assertTenantOwnership, TEACHING_ROLES } from "@/lib/rbac";
 import { calculateUniversityGrade } from "@/lib/utils";
 import { logAudit } from "@/lib/audit";
 
@@ -18,8 +18,12 @@ const materialSchema = z.object({
 });
 
 export async function publishCourseMaterialAction(input: z.infer<typeof materialSchema>) {
-  await assertRoleAction(TEACHING_ROLES);
+  const tenant = await assertTenantAction(TEACHING_ROLES);
   const parsed = materialSchema.parse(input);
+  const off = await prisma.courseOffering.findUnique({ where: { id: parsed.courseOfferingId } });
+  if (!off) throw new Error("Course offering not found.");
+  await assertTenantOwnership(off.universityId, tenant.universityId, tenant.user, "LMS.Material");
+
   const mat = await prisma.courseMaterial.create({ data: parsed });
   revalidatePath("/lms");
   return mat;
@@ -35,8 +39,12 @@ const assignmentSchema = z.object({
 });
 
 export async function createAssignmentAction(input: z.infer<typeof assignmentSchema>) {
-  await assertRoleAction(TEACHING_ROLES);
+  const tenant = await assertTenantAction(TEACHING_ROLES);
   const parsed = assignmentSchema.parse(input);
+  const off = await prisma.courseOffering.findUnique({ where: { id: parsed.courseOfferingId } });
+  if (!off) throw new Error("Course offering not found.");
+  await assertTenantOwnership(off.universityId, tenant.universityId, tenant.user, "LMS.Assignment");
+
   const assign = await prisma.assignment.create({
     data: {
       ...parsed,
@@ -52,14 +60,21 @@ export async function submitAssignmentAction(input: {
   submissionUrl: string;
   notes?: string;
 }) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
+  const tenant = await assertTenantAction([Role.STUDENT]);
+  if (!tenant.user.studentId) throw new Error("Student profile missing.");
+
+  const assign = await prisma.assignment.findUnique({
+    where: { id: input.assignmentId },
+    include: { courseOffering: true },
+  });
+  if (!assign) throw new Error("Assignment not found.");
+  await assertTenantOwnership(assign.courseOffering.universityId, tenant.universityId, tenant.user, "LMS.Submit");
 
   const sub = await prisma.assignmentSubmission.upsert({
     where: {
       assignmentId_studentId: {
         assignmentId: input.assignmentId,
-        studentId: actor.studentId,
+        studentId: tenant.user.studentId,
       },
     },
     update: {
@@ -70,7 +85,7 @@ export async function submitAssignmentAction(input: {
     },
     create: {
       assignmentId: input.assignmentId,
-      studentId: actor.studentId,
+      studentId: tenant.user.studentId,
       submissionUrl: input.submissionUrl,
       notes: input.notes,
       status: SubmissionStatus.SUBMITTED,
@@ -85,7 +100,19 @@ export async function gradeAssignmentSubmissionAction(input: {
   marksAwarded: number;
   feedback: string;
 }) {
-  const actor = await assertRoleAction(TEACHING_ROLES);
+  const tenant = await assertTenantAction(TEACHING_ROLES);
+  const existing = await prisma.assignmentSubmission.findUnique({
+    where: { id: input.submissionId },
+    include: { assignment: { include: { courseOffering: true } } },
+  });
+  if (!existing) throw new Error("Submission not found.");
+  await assertTenantOwnership(
+    existing.assignment.courseOffering.universityId,
+    tenant.universityId,
+    tenant.user,
+    "LMS.Grade"
+  );
+
   const sub = await prisma.assignmentSubmission.update({
     where: { id: input.submissionId },
     data: {
@@ -97,7 +124,6 @@ export async function gradeAssignmentSubmissionAction(input: {
     include: { assignment: true },
   });
 
-  // Feed assignment score directly into Internal Assessment marks (capped at 30)
   const existingMark = await prisma.examMark.findUnique({
     where: {
       studentId_courseOfferingId: {
@@ -124,9 +150,10 @@ export async function gradeAssignmentSubmissionAction(input: {
   }
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "ASSIGNMENT_GRADED",
     entityType: "AssignmentSubmission",
     entityId: sub.id,
@@ -145,7 +172,11 @@ export async function createQuizAction(input: {
   durationMinutes: number;
   questions: { questionText: string; options: string[]; correctIndex: number; marks: number }[];
 }) {
-  await assertRoleAction(TEACHING_ROLES);
+  const tenant = await assertTenantAction(TEACHING_ROLES);
+  const off = await prisma.courseOffering.findUnique({ where: { id: input.courseOfferingId } });
+  if (!off) throw new Error("Course offering not found.");
+  await assertTenantOwnership(off.universityId, tenant.universityId, tenant.user, "LMS.Quiz");
+
   const totalMarks = input.questions.reduce((s, q) => s + q.marks, 0);
   const quiz = await prisma.quiz.create({
     data: {
@@ -165,14 +196,15 @@ export async function submitQuizAttemptAction(input: {
   quizId: string;
   answers: Record<string, number>;
 }) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
+  const tenant = await assertTenantAction([Role.STUDENT]);
+  if (!tenant.user.studentId) throw new Error("Student profile missing.");
 
   const quiz = await prisma.quiz.findUnique({
     where: { id: input.quizId },
-    include: { questions: true },
+    include: { questions: true, courseOffering: true },
   });
   if (!quiz) throw new Error("Quiz not found.");
+  await assertTenantOwnership(quiz.courseOffering.universityId, tenant.universityId, tenant.user, "LMS.QuizAttempt");
 
   let score = 0;
   for (const q of quiz.questions) {
@@ -182,9 +214,9 @@ export async function submitQuizAttemptAction(input: {
   }
 
   const attempt = await prisma.quizAttempt.upsert({
-    where: { quizId_studentId: { quizId: quiz.id, studentId: actor.studentId } },
+    where: { quizId_studentId: { quizId: quiz.id, studentId: tenant.user.studentId } },
     update: { answersJson: input.answers, score, submittedAt: new Date() },
-    create: { quizId: quiz.id, studentId: actor.studentId, answersJson: input.answers, score },
+    create: { quizId: quiz.id, studentId: tenant.user.studentId, answersJson: input.answers, score },
   });
 
   revalidatePath("/lms");

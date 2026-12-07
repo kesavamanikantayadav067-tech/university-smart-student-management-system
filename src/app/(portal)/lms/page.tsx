@@ -1,23 +1,28 @@
-import { requireRole, TEACHING_ROLES } from "@/lib/rbac";
+import { requireTenantContext, TEACHING_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { LmsClient } from "@/components/lms/lms-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function LmsPage() {
-  const user = await requireRole([...TEACHING_ROLES, "STUDENT"]);
+  const { user, universityId } = await requireTenantContext([...TEACHING_ROLES, "STUDENT"]);
   const isStaff = TEACHING_ROLES.includes(user.role);
 
   const [offerings, materials, assignments, quizzes] = await Promise.all([
     prisma.courseOffering.findMany({
-      where: user.role === "FACULTY" && user.facultyId ? { facultyId: user.facultyId } : {},
+      where: {
+        universityId,
+        ...(user.role === "FACULTY" && user.facultyId ? { facultyId: user.facultyId } : {}),
+      },
       include: { course: true, section: true },
     }),
     prisma.courseMaterial.findMany({
+      where: { courseOffering: { universityId } },
       include: { courseOffering: { include: { course: true } } },
       orderBy: { publishedAt: "desc" },
     }),
     prisma.assignment.findMany({
+      where: { courseOffering: { universityId } },
       include: {
         courseOffering: { include: { course: true } },
         submissions: {
@@ -27,6 +32,7 @@ export default async function LmsPage() {
       orderBy: { dueDate: "asc" },
     }),
     prisma.quiz.findMany({
+      where: { courseOffering: { universityId } },
       include: {
         courseOffering: { include: { course: true } },
         questions: true,
@@ -54,9 +60,7 @@ export default async function LmsPage() {
           description: m.description,
         })),
         assignments: assignments.map((a) => {
-          const mySub = user.studentId
-            ? a.submissions.find((s) => s.studentId === user.studentId)
-            : undefined;
+          const mySub = user.studentId ? a.submissions.find((s) => s.studentId === user.studentId) : undefined;
           return {
             id: a.id,
             courseCode: a.courseOffering.course.code,
@@ -87,9 +91,7 @@ export default async function LmsPage() {
           };
         }),
         quizzes: quizzes.map((q) => {
-          const myAttempt = user.studentId
-            ? q.attempts.find((at) => at.studentId === user.studentId)
-            : undefined;
+          const myAttempt = user.studentId ? q.attempts.find((at) => at.studentId === user.studentId) : undefined;
           return {
             id: q.id,
             courseCode: q.courseOffering.course.code,

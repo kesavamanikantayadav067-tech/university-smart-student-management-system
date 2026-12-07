@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildTranscriptPdf } from "@/lib/pdf";
+import { assertTenantOwnership, resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function GET(
   req: NextRequest,
@@ -11,6 +12,10 @@ export async function GET(
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const { transcriptId } = await params;
   const transcript = await prisma.transcript.findFirst({
@@ -18,6 +23,7 @@ export async function GET(
       OR: [{ id: transcriptId }, { transcriptCode: transcriptId }],
     },
     include: {
+      university: { select: { name: true, logoUrl: true } },
       semester: true,
       student: {
         include: {
@@ -38,6 +44,7 @@ export async function GET(
   if (!transcript) {
     return NextResponse.json({ error: "Transcript not found" }, { status: 404 });
   }
+  await assertTenantOwnership(transcript.universityId, tenant.universityId, session.user, "Transcript.PDF");
 
   if (session.user.role === "STUDENT" && session.user.studentId !== transcript.studentId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -58,6 +65,8 @@ export async function GET(
     }));
 
   const pdfBytes = await buildTranscriptPdf({
+    universityName: transcript.university.name,
+    universityLogoUrl: transcript.university.logoUrl,
     transcriptCode: transcript.transcriptCode,
     studentName: transcript.student.user.name,
     enrollmentNo: transcript.student.enrollmentNo,

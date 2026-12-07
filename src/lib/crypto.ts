@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 const QR_SECRET =
-  process.env.QR_SIGNING_SECRET || "vanguard-erp-qr-hmac-secret-7c6d5e4f3a2b1c0d9e8f7a6b";
+  process.env.QR_SIGNING_SECRET || "usms-platform-qr-hmac-secret-dev-fallback";
 
 export function signVerificationPayload(payload: string): string {
   return crypto.createHmac("sha256", QR_SECRET).update(payload).digest("hex").slice(0, 32);

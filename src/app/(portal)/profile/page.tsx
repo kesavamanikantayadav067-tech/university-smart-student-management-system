@@ -23,6 +23,7 @@ export default async function ProfilePage() {
         email: sessionUser.email,
         phone: dbUser?.phone ?? "",
         roleLabel: ROLE_LABELS[sessionUser.role],
+        universityCode: sessionUser.universityCode ?? null,
         twoFactorEnabled: dbUser?.twoFactorEnabled ?? false,
       }}
       loginHistory={history.map((h) => ({

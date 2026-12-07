@@ -32,25 +32,23 @@ export function NotificationsClient({ logs }: { logs: NotificationLogItem[] }) {
   const [selected, setSelected] = React.useState<NotificationLogItem | null>(logs[0] ?? null);
   const [channel, setChannel] = React.useState<"WHATSAPP" | "EMAIL">("WHATSAPP");
   const [eventType, setEventType] = React.useState("ABSENCE_ALERT");
-  const [recipientName, setRecipientName] = React.useState("Diya Patel");
-  const [recipientContact, setRecipientContact] = React.useState("+919845901002");
-  const [body, setBody] = React.useState(
-    "[Vanguard University] Sandbox Test: Diya Patel (UNI-2025-CSE-0102) was marked ABSENT in CS301."
-  );
+  const [recipientName, setRecipientName] = React.useState("");
+  const [recipientContact, setRecipientContact] = React.useState("");
+  const [body, setBody] = React.useState("");
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Notification Sandbox &amp; Delivery Logs Console</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Notification Delivery &amp; Logs Console</h1>
         <p className="text-sm text-muted-foreground">
-          Inspect Resend/SMTP HTML emails (with PDF attachments) &amp; Meta WhatsApp Cloud / Twilio payloads without live keys
+          Inspect Resend/SMTP emails (with PDF attachments), Meta WhatsApp Cloud / Twilio payloads, and institutional delivery logs
         </p>
       </div>
 
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <BellRing className="h-4 w-4 text-primary" /> Trigger Live Sandbox Payload
+            <BellRing className="h-4 w-4 text-primary" /> Dispatch Notification Test
           </CardTitle>
           <CardDescription>
             Dispatches through NotificationService and records exact payload in PostgreSQL
@@ -60,14 +58,19 @@ export function NotificationsClient({ logs }: { logs: NotificationLogItem[] }) {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await triggerSandboxNotificationAction({
-                channel,
-                eventType,
-                recipientName,
-                recipientContact,
-                body,
-              });
-              toast.success(`${channel} sandbox payload triggered & logged!`);
+              try {
+                await triggerSandboxNotificationAction({
+                  channel,
+                  eventType,
+                  recipientName,
+                  recipientContact,
+                  body,
+                });
+                toast.success(`${channel} notification logged and dispatched!`);
+                setBody("");
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Failed to dispatch notification");
+              }
             }}
             className="grid gap-3 sm:grid-cols-6 items-end"
           >
@@ -79,7 +82,7 @@ export function NotificationsClient({ logs }: { logs: NotificationLogItem[] }) {
                 onChange={(e) => {
                   const ch = e.target.value as "WHATSAPP" | "EMAIL";
                   setChannel(ch);
-                  setRecipientContact(ch === "EMAIL" ? "student2@vanguard.edu.in" : "+919845901002");
+                  setRecipientContact("");
                 }}
               >
                 <option value="WHATSAPP">WHATSAPP</option>
@@ -99,14 +102,19 @@ export function NotificationsClient({ logs }: { logs: NotificationLogItem[] }) {
             </div>
             <div>
               <Label>Recipient</Label>
-              <Input value={recipientName} onChange={(e) => setRecipientName(e.target.value)} />
+              <Input required value={recipientName} onChange={(e) => setRecipientName(e.target.value)} placeholder="Recipient name" />
             </div>
             <div>
               <Label>{channel === "EMAIL" ? "Email" : "Phone"}</Label>
-              <Input value={recipientContact} onChange={(e) => setRecipientContact(e.target.value)} />
+              <Input
+                required
+                value={recipientContact}
+                onChange={(e) => setRecipientContact(e.target.value)}
+                placeholder={channel === "EMAIL" ? "recipient@university.edu" : "+9198XXXXXXXX"}
+              />
             </div>
             <div className="sm:col-span-2 flex gap-2">
-              <Input value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message payload..." />
+              <Input required value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message payload..." />
               <Button type="submit" size="sm" className="shrink-0">
                 <Send className="h-3.5 w-3.5 mr-1" /> Test
               </Button>

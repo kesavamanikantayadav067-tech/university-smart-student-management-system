@@ -26,11 +26,14 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageSquareWarning,
   Moon,
   Settings,
+  Shield,
   ShieldCheck,
   Sparkles,
   Sun,
+  UserCheck,
   UserCog,
   UserPlus,
   Users,
@@ -48,9 +51,19 @@ interface AppShellProps {
     name: string;
     email: string;
     role: Role;
+    universityId?: string | null;
     studentId?: string | null;
     facultyId?: string | null;
     isHod?: boolean;
+  };
+  branding: {
+    name: string;
+    subLabel: string;
+    logoUrl: string | null;
+    primaryColor: string;
+    universityCode: string | null;
+    isSupportAccess?: boolean;
+    supportReason?: string;
   };
   children: React.ReactNode;
 }
@@ -60,10 +73,10 @@ interface NavItem {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   roles: Role[];
-  group: "Overview" | "Academics & LMS" | "Finance & Campus" | "Governance";
+  group: "Platform" | "Overview" | "Academics & LMS" | "Finance & Campus" | "Governance";
 }
 
-export function AppShell({ user, children }: AppShellProps) {
+export function AppShell({ user, branding, children }: AppShellProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
@@ -74,59 +87,68 @@ export function AppShell({ user, children }: AppShellProps) {
     () => false
   );
 
-  const ALL_ROLES: Role[] = [
-    "SUPER_ADMIN",
+  const UNI_ROLES: Role[] = [
     "COLLEGE_ADMIN",
     "PRINCIPAL",
     "DEPARTMENT_HEAD",
     "FACULTY",
+    "EXAM_CONTROLLER",
+    "FINANCE_OFFICER",
+    "ADMISSION_OFFICER",
+    "LIBRARIAN",
+    "RECEPTIONIST",
     "STUDENT",
     "PARENT",
-    "FINANCE_OFFICER",
-    "LIBRARIAN",
-    "EXAM_CONTROLLER",
-    "HOSTEL_WARDEN",
     "TRANSPORT_MANAGER",
+    "HOSTEL_WARDEN",
+    "HR_MANAGER",
     "PLACEMENT_OFFICER",
   ];
-  const ADMIN_ROLES: Role[] = ["SUPER_ADMIN", "COLLEGE_ADMIN", "PRINCIPAL"];
-  const STAFF_DIR_ROLES: Role[] = ALL_ROLES.filter((r) => r !== "STUDENT" && r !== "PARENT");
+
+  const ADMIN_ROLES: Role[] = ["COLLEGE_ADMIN", "PRINCIPAL"];
+  const STAFF_DIR_ROLES: Role[] = UNI_ROLES.filter((r) => r !== "STUDENT" && r !== "PARENT");
   const TEACH_ROLES: Role[] = [...ADMIN_ROLES, "DEPARTMENT_HEAD", "FACULTY"];
 
+  const supportRoles: Role[] = branding.isSupportAccess ? ["SUPER_ADMIN"] : [];
+
   const navItems: NavItem[] = [
-    { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, roles: ALL_ROLES, group: "Overview" },
-    { label: "Parent Portal", href: "/parent", icon: Users, roles: ["PARENT", "SUPER_ADMIN"], group: "Overview" },
-    { label: "Students", href: "/students", icon: GraduationCap, roles: STAFF_DIR_ROLES, group: "Overview" },
-    { label: "Online Admissions", href: "/admissions", icon: UserPlus, roles: ADMIN_ROLES, group: "Overview" },
+    { label: "Super Admin Console", href: "/super-admin", icon: Shield, roles: ["SUPER_ADMIN"], group: "Platform" },
+
+    { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, roles: [...UNI_ROLES, ...supportRoles], group: "Overview" },
+    { label: "Parent Portal", href: "/parent", icon: Users, roles: ["PARENT", ...ADMIN_ROLES], group: "Overview" },
+    { label: "Students", href: "/students", icon: GraduationCap, roles: [...STAFF_DIR_ROLES, ...supportRoles], group: "Overview" },
+    { label: "Online Admissions", href: "/admissions", icon: UserPlus, roles: [...ADMIN_ROLES, "ADMISSION_OFFICER", "RECEPTIONIST", ...supportRoles], group: "Overview" },
+    { label: "Alumni Directory", href: "/alumni", icon: Award, roles: [...ADMIN_ROLES, "PLACEMENT_OFFICER", "STUDENT"], group: "Overview" },
     { label: "My QR Profile", href: user.studentId ? `/students/${user.studentId}` : "/dashboard", icon: GraduationCap, roles: ["STUDENT"], group: "Overview" },
-    { label: "AI Insights", href: "/ai-assistant", icon: Sparkles, roles: ALL_ROLES, group: "Overview" },
+    { label: "AI Insights", href: "/ai-assistant", icon: Sparkles, roles: UNI_ROLES, group: "Overview" },
 
-    { label: "Academics & Payroll", href: "/academics", icon: BookOpen, roles: TEACH_ROLES, group: "Academics & LMS" },
-    { label: "Timetable", href: "/timetable", icon: CalendarDays, roles: [...TEACH_ROLES, "STUDENT", "EXAM_CONTROLLER"], group: "Academics & LMS" },
-    { label: "Attendance (75%)", href: "/attendance", icon: ClipboardCheck, roles: [...TEACH_ROLES, "STUDENT"], group: "Academics & LMS" },
-    { label: "LMS & Quizzes", href: "/lms", icon: BookMarked, roles: [...TEACH_ROLES, "STUDENT"], group: "Academics & LMS" },
-    { label: "Exams & Transcripts", href: "/exams", icon: Award, roles: [...TEACH_ROLES, "EXAM_CONTROLLER", "STUDENT"], group: "Academics & LMS" },
+    { label: "Academics & Faculty", href: "/academics", icon: BookOpen, roles: [...TEACH_ROLES, ...supportRoles], group: "Academics & LMS" },
+    { label: "Timetable & Calendar", href: "/timetable", icon: CalendarDays, roles: [...TEACH_ROLES, "STUDENT", "EXAM_CONTROLLER"], group: "Academics & LMS" },
+    { label: "Attendance & Leaves", href: "/attendance", icon: ClipboardCheck, roles: [...TEACH_ROLES, "STUDENT", "RECEPTIONIST"], group: "Academics & LMS" },
+    { label: "LMS & Assignments", href: "/lms", icon: BookMarked, roles: [...TEACH_ROLES, "STUDENT"], group: "Academics & LMS" },
+    { label: "Exams & Results", href: "/exams", icon: Award, roles: [...TEACH_ROLES, "EXAM_CONTROLLER", "STUDENT"], group: "Academics & LMS" },
 
-    { label: "Fees & Gateway", href: "/fees", icon: CreditCard, roles: [...ADMIN_ROLES, "FINANCE_OFFICER", "STUDENT", "PARENT"], group: "Finance & Campus" },
-    { label: "Hostel & Transport", href: "/campus", icon: Building2, roles: [...ADMIN_ROLES, "HOSTEL_WARDEN", "TRANSPORT_MANAGER", "PLACEMENT_OFFICER", "STUDENT"], group: "Finance & Campus" },
-    { label: "Library Catalog", href: "/library", icon: Library, roles: [...ADMIN_ROLES, "LIBRARIAN", "PLACEMENT_OFFICER", "STUDENT"], group: "Finance & Campus" },
+    { label: "Fees & Accounts", href: "/fees", icon: CreditCard, roles: [...ADMIN_ROLES, "FINANCE_OFFICER", "STUDENT", "PARENT", ...supportRoles], group: "Finance & Campus" },
+    { label: "Hostel & Transport", href: "/campus", icon: Building2, roles: [...ADMIN_ROLES, "HOSTEL_WARDEN", "TRANSPORT_MANAGER", "STUDENT"], group: "Finance & Campus" },
+    { label: "Library Catalog", href: "/library", icon: Library, roles: [...ADMIN_ROLES, "LIBRARIAN", "STUDENT"], group: "Finance & Campus" },
     { label: "Placements (T&P)", href: "/placements", icon: Briefcase, roles: [...ADMIN_ROLES, "PLACEMENT_OFFICER", "STUDENT"], group: "Finance & Campus" },
-    { label: "Certificates & Help", href: "/certificates", icon: FileBadge2, roles: [...ADMIN_ROLES, "FINANCE_OFFICER", "STUDENT", "PARENT"], group: "Finance & Campus" },
+    { label: "Certificates & Helpdesk", href: "/certificates", icon: FileBadge2, roles: [...ADMIN_ROLES, "FINANCE_OFFICER", "RECEPTIONIST", "STUDENT", "PARENT"], group: "Finance & Campus" },
+    { label: "Grievances & Privacy", href: "/grievances", icon: MessageSquareWarning, roles: UNI_ROLES, group: "Finance & Campus" },
 
-    { label: "Notice Board", href: "/notices", icon: Megaphone, roles: ALL_ROLES, group: "Governance" },
-    { label: "Messaging Sandbox", href: "/notifications", icon: BellRing, roles: ADMIN_ROLES, group: "Governance" },
-    { label: "Users & Audit Logs", href: "/users", icon: Users, roles: ADMIN_ROLES, group: "Governance" },
-    { label: "Admin Settings", href: "/settings", icon: Settings, roles: ADMIN_ROLES, group: "Governance" },
-    { label: "Profile & 2FA", href: "/profile", icon: UserCog, roles: ALL_ROLES, group: "Governance" },
+    { label: "HR & Staff Ops", href: "/staff", icon: UserCheck, roles: [...ADMIN_ROLES, "HR_MANAGER"], group: "Governance" },
+    { label: "Notice & Events", href: "/notices", icon: Megaphone, roles: UNI_ROLES, group: "Governance" },
+    { label: "Notification Logs", href: "/notifications", icon: BellRing, roles: [...ADMIN_ROLES, ...supportRoles], group: "Governance" },
+    { label: "Users & Audit Logs", href: "/users", icon: Users, roles: [...ADMIN_ROLES, "HR_MANAGER", ...supportRoles], group: "Governance" },
+    { label: "University Settings", href: "/settings", icon: Settings, roles: [...ADMIN_ROLES, ...supportRoles], group: "Governance" },
+    { label: "Profile & 2FA", href: "/profile", icon: UserCog, roles: ["SUPER_ADMIN", ...UNI_ROLES], group: "Governance" },
   ];
 
   const visibleNav = navItems.filter((item) => item.roles.includes(user.role));
-  const groups = ["Overview", "Academics & LMS", "Finance & Campus", "Governance"] as const;
-
+  const groups = ["Platform", "Overview", "Academics & LMS", "Finance & Campus", "Governance"] as const;
   const roleLabel = ROLE_LABELS[user.role] ?? user.role;
 
   const roleBadgeVariant =
-    ADMIN_ROLES.includes(user.role)
+    user.role === "SUPER_ADMIN" || ADMIN_ROLES.includes(user.role)
       ? "info"
       : TEACH_ROLES.includes(user.role)
       ? "success"
@@ -137,14 +159,28 @@ export function AppShell({ user, children }: AppShellProps) {
   const SidebarContent = (
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center justify-between border-b border-border px-4">
-        <Link href="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm font-bold text-sm">
-            VU
-          </div>
+        <Link
+          href={user.role === "SUPER_ADMIN" && !branding.isSupportAccess ? "/super-admin" : "/dashboard"}
+          className="flex items-center gap-2.5 overflow-hidden"
+        >
+          {branding.logoUrl ? (
+            <img
+              src={branding.logoUrl}
+              alt={branding.name}
+              className="h-9 w-9 shrink-0 rounded-xl border border-border object-cover bg-white p-0.5"
+            />
+          ) : (
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm font-bold text-xs"
+              style={{ backgroundColor: branding.primaryColor }}
+            >
+              {(branding.universityCode || branding.name).slice(0, 2).toUpperCase()}
+            </div>
+          )}
           {!collapsed && (
             <div className="leading-tight truncate">
-              <p className="text-sm font-bold tracking-tight">Vanguard ERP</p>
-              <p className="text-[11px] font-mono text-muted-foreground">UNIVERSITY 2026</p>
+              <p className="text-sm font-bold tracking-tight truncate">{branding.name}</p>
+              <p className="text-[10px] font-mono text-muted-foreground truncate">{branding.subLabel}</p>
             </div>
           )}
         </Link>
@@ -172,8 +208,8 @@ export function AppShell({ user, children }: AppShellProps) {
               {items.map((item) => {
                 const Icon = item.icon;
                 const active =
-                  item.href === "/dashboard"
-                    ? pathname === "/dashboard"
+                  item.href === "/dashboard" || item.href === "/super-admin"
+                    ? pathname === item.href
                     : pathname === item.href ||
                       (item.href !== "/students" && pathname.startsWith(item.href));
 
@@ -209,16 +245,20 @@ export function AppShell({ user, children }: AppShellProps) {
                 {roleLabel}
               </Badge>
             </div>
-            <p className="truncate text-[11px] font-mono text-muted-foreground mt-0.5">
-              {user.email}
-            </p>
+            <p className="truncate text-[11px] font-mono text-muted-foreground mt-0.5">{user.email}</p>
           </div>
         )}
         <Button
           variant="outline"
           size="sm"
           className="w-full justify-start gap-2"
-          onClick={() => signOut({ callbackUrl: "/login" })}
+          onClick={() =>
+            signOut({
+              callbackUrl: branding.universityCode
+                ? `/u/${encodeURIComponent(branding.universityCode.toLowerCase())}/login`
+                : "/login",
+            })
+          }
         >
           <LogOut className="h-4 w-4 shrink-0" />
           {!collapsed && <span>Sign Out</span>}
@@ -255,6 +295,18 @@ export function AppShell({ user, children }: AppShellProps) {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
+        {branding.isSupportAccess && (
+          <div className="no-print bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Audited Support Access Active ({branding.universityCode})</strong> — Reason:{" "}
+              {branding.supportReason}
+            </span>
+            <Link href="/super-admin" className="underline font-semibold">
+              Return to Super Admin Console
+            </Link>
+          </div>
+        )}
+
         <header className="no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border bg-card/80 backdrop-blur-md px-4 sm:px-6">
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <Button
@@ -271,7 +323,7 @@ export function AppShell({ user, children }: AppShellProps) {
           <div className="flex items-center gap-2 shrink-0">
             <div className="hidden xl:flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>PG-16 • HMAC-RBAC</span>
+              <span>{branding.universityCode ? `TENANT: ${branding.universityCode}` : "PLATFORM ROOT"}</span>
             </div>
             {mounted && (
               <Button

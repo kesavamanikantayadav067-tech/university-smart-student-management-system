@@ -1,4 +1,4 @@
-import { requireRole } from "@/lib/rbac";
+import { requireTenantContext, UNIVERSITY_ADMIN_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats, getDayLabel } from "@/lib/utils";
 import { ParentClient } from "@/components/parent/parent-client";
@@ -6,16 +6,16 @@ import { ParentClient } from "@/components/parent/parent-client";
 export const dynamic = "force-dynamic";
 
 export default async function ParentPortalPage() {
-  const user = await requireRole(["PARENT", "SUPER_ADMIN"]);
+  const { user, universityId } = await requireTenantContext(["PARENT", ...UNIVERSITY_ADMIN_ROLES]);
 
   const parent = user.parentId
-    ? await prisma.parentProfile.findUnique({ where: { id: user.parentId } })
-    : await prisma.parentProfile.findFirst();
+    ? await prisma.parentProfile.findFirst({ where: { id: user.parentId, universityId } })
+    : await prisma.parentProfile.findFirst({ where: { universityId } });
 
   const [students, facultyList, messages] = await Promise.all([
     parent
       ? prisma.student.findMany({
-          where: { parentId: parent.id },
+          where: { universityId, parentId: parent.id },
           include: {
             user: { select: { name: true } },
             program: true,
@@ -34,7 +34,10 @@ export default async function ParentPortalPage() {
               },
             },
             attendances: { select: { status: true } },
-            examMarks: { include: { courseOffering: { include: { course: true } } } },
+            examMarks: {
+              where: { isPublished: true },
+              include: { courseOffering: { include: { course: true } } },
+            },
             feeInvoices: {
               include: { paymentOrders: { where: { status: "CAPTURED" }, take: 1 } },
             },
@@ -42,11 +45,12 @@ export default async function ParentPortalPage() {
         })
       : Promise.resolve([]),
     prisma.facultyProfile.findMany({
+      where: { universityId },
       include: { user: { select: { name: true } }, department: { select: { code: true } } },
     }),
     parent
       ? prisma.parentMessage.findMany({
-          where: { parentId: parent.id },
+          where: { parentId: parent.id, student: { universityId } },
           orderBy: { createdAt: "desc" },
           include: {
             student: { include: { user: { select: { name: true } } } },

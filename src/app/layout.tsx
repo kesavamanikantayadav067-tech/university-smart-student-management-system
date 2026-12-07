@@ -25,12 +25,12 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Vanguard University ERP — Enterprise Higher-Education Management",
+  title: "UNIVERSITY SMART STUDENT MANAGEMENT SYSTEM",
   description:
-    "Production-ready University ERP & Student Management System with PostgreSQL, cryptographic payments, automated WhatsApp/Email workflows, and tamper-evident QR verification.",
+    "Production-ready Multi-University ERP & Student Management System with strict tenant isolation, PostgreSQL persistence, RBAC, and cryptographic verification.",
   appleWebApp: {
     capable: true,
-    title: "Vanguard ERP",
+    title: "UniSmart SMS",
     statusBarStyle: "default",
   },
 };

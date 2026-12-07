@@ -23,6 +23,7 @@ export default async function VerifyTranscriptPage({
     where: { OR: [{ id: codeOrId }, { transcriptCode: codeOrId }] },
     include: {
       semester: true,
+      university: { select: { name: true, code: true, logoUrl: true } },
       student: {
         include: {
           user: { select: { name: true } },
@@ -72,10 +73,22 @@ export default async function VerifyTranscriptPage({
         <CardHeader className="border-b border-border">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-                <Award className="h-6 w-6" />
-              </div>
+              {transcript.university.logoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={transcript.university.logoUrl}
+                  alt={transcript.university.name}
+                  className="h-11 w-11 rounded-xl object-contain border border-border bg-white p-1"
+                />
+              ) : (
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+                  <Award className="h-6 w-6" />
+                </div>
+              )}
               <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                  {transcript.university.name} ({transcript.university.code})
+                </p>
                 <CardTitle className="text-lg">Official Transcript Verification</CardTitle>
                 <CardDescription className="font-mono">{transcript.transcriptCode}</CardDescription>
               </div>

@@ -1,15 +1,22 @@
-import { EXECUTIVE_ADMIN_ROLES, requireRole } from "@/lib/rbac";
+import { GOVERNANCE_ROLES, requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { UsersClient } from "@/components/users/users-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function UsersPage() {
-  await requireRole(EXECUTIVE_ADMIN_ROLES);
+  const { universityId } = await requireTenantContext(GOVERNANCE_ROLES);
 
   const [users, audits] = await Promise.all([
-    prisma.user.findMany({ orderBy: [{ role: "asc" }, { name: "asc" }] }),
-    prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 50 }),
+    prisma.user.findMany({
+      where: { universityId },
+      orderBy: [{ role: "asc" }, { name: "asc" }],
+    }),
+    prisma.auditLog.findMany({
+      where: { universityId },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+    }),
   ]);
 
   return (

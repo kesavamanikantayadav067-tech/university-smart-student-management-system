@@ -1,30 +1,39 @@
-import { FINANCE_STAFF_ROLES, requireRole } from "@/lib/rbac";
+import { FINANCE_STAFF_ROLES, requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { FeesClient } from "@/components/fees/fees-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function FeesPage() {
-  const user = await requireRole([...FINANCE_STAFF_ROLES, "STUDENT", "PARENT"]);
+  const { user, universityId } = await requireTenantContext([...FINANCE_STAFF_ROLES, "STUDENT", "PARENT"]);
   const isStudent = user.role === "STUDENT";
   const isParent = user.role === "PARENT";
   const parentChildrenIds =
     isParent && user.parentId
-      ? (await prisma.student.findMany({ where: { parentId: user.parentId }, select: { id: true } })).map((s) => s.id)
+      ? (
+          await prisma.student.findMany({
+            where: { universityId, parentId: user.parentId },
+            select: { id: true },
+          })
+        ).map((s) => s.id)
       : [];
 
   const [invoices, payments] = await Promise.all([
     prisma.feeInvoice.findMany({
-      where: isStudent && user.studentId
-        ? { studentId: user.studentId }
-        : isParent
-        ? { studentId: { in: parentChildrenIds } }
-        : {},
+      where: {
+        universityId,
+        ...(isStudent && user.studentId
+          ? { studentId: user.studentId }
+          : isParent
+          ? { studentId: { in: parentChildrenIds } }
+          : {}),
+      },
       orderBy: [{ status: "asc" }, { createdAt: "desc" }],
       include: { student: { include: { user: { select: { name: true } } } } },
     }),
     prisma.paymentOrder.findMany({
       where: {
+        universityId,
         status: "CAPTURED",
         ...(isStudent && user.studentId
           ? { studentId: user.studentId }

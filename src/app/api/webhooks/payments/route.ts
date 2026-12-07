@@ -5,10 +5,6 @@ import { verifyHmacTimingSafe } from "@/lib/crypto";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { NotificationService } from "@/lib/notifications";
 
-/**
- * Idempotent payment webhook endpoint supporting Razorpay & Stripe-compatible signatures
- * verified via crypto.timingSafeEqual.
- */
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req.headers);
   const rl = checkRateLimit(`webhook:payments:${ip}`, 60, 60_000);
@@ -20,18 +16,18 @@ export async function POST(req: NextRequest) {
   const rzpSignature = req.headers.get("x-razorpay-signature");
   const stripeSignature = req.headers.get("stripe-signature");
 
-  const rzpSecret = process.env.RAZORPAY_WEBHOOK_SECRET || "rzp_webhook_hmac_secret_key";
-  const stripeSecret = process.env.STRIPE_WEBHOOK_SECRET || "whsec_sandbox_secret";
+  const rzpSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || "";
+  const stripeSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() || "";
 
   let verified = false;
-  if (rzpSignature) {
+  if (rzpSignature && rzpSecret) {
     verified = verifyHmacTimingSafe(rawBody, rzpSignature, rzpSecret);
-  } else if (stripeSignature) {
+  } else if (stripeSignature && stripeSecret) {
     verified = verifyHmacTimingSafe(rawBody, stripeSignature, stripeSecret);
   }
 
   if (!verified) {
-    return NextResponse.json({ error: "Invalid webhook HMAC signature" }, { status: 401 });
+    return NextResponse.json({ error: "Webhook secret missing or invalid HMAC signature" }, { status: 401 });
   }
 
   let event: {
@@ -63,7 +59,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true, ignored: "Missing order_id" });
   }
 
-  // Idempotency check by webhookEventId
   if (eventId) {
     const existingEvent = await prisma.paymentOrder.findUnique({
       where: { webhookEventId: eventId },
@@ -76,6 +71,7 @@ export async function POST(req: NextRequest) {
   const order = await prisma.paymentOrder.findUnique({
     where: { gatewayOrderId: entity.order_id },
     include: {
+      university: { select: { code: true, shortName: true } },
       invoice: true,
       student: { include: { user: { select: { name: true, email: true } } } },
     },
@@ -89,10 +85,7 @@ export async function POST(req: NextRequest) {
     if (order.status !== PaymentStatus.CAPTURED) {
       await prisma.paymentOrder.update({
         where: { id: order.id },
-        data: {
-          status: PaymentStatus.FAILED,
-          webhookEventId: eventId,
-        },
+        data: { status: PaymentStatus.FAILED, webhookEventId: eventId },
       });
     }
     return NextResponse.json({ received: true, status: "FAILED" });
@@ -104,7 +97,7 @@ export async function POST(req: NextRequest) {
     }
 
     const paidInr = Math.round((entity.amount ?? order.amountInPaise) / 100);
-    const receiptNumber = `RCPT-WH-2026-${Date.now().toString().slice(-6)}`;
+    const receiptNumber = `RCPT-${order.university.code}-${Date.now().toString().slice(-6)}`;
 
     await prisma.$transaction(async (tx) => {
       await tx.paymentOrder.update({
@@ -131,6 +124,8 @@ export async function POST(req: NextRequest) {
     });
 
     await NotificationService.triggerPaymentReceipt({
+      universityId: order.universityId,
+      universityName: order.university.shortName,
       studentName: order.student.user.name,
       enrollmentNo: order.student.enrollmentNo,
       studentEmail: order.student.user.email,

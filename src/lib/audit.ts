@@ -2,6 +2,7 @@ import { Role, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export interface AuditInput {
+  universityId?: string | null;
   actorId: string;
   actorEmail: string;
   actorRole: Role;
@@ -13,11 +14,12 @@ export interface AuditInput {
 }
 
 /**
- * Writes an immutable audit trail entry for sensitive institutional actions.
+ * Writes an immutable audit trail entry for sensitive platform & university actions.
  */
 export async function logAudit(input: AuditInput) {
   return prisma.auditLog.create({
     data: {
+      universityId: input.universityId ?? null,
       actorId: input.actorId,
       actorEmail: input.actorEmail,
       actorRole: input.actorRole,

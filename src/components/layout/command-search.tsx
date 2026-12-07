@@ -112,7 +112,7 @@ export function CommandSearch({
     { label: "Library Circulation", href: "/library", icon: Library, show: ["SUPER_ADMIN", "PLACEMENT_OFFICER", "STUDENT"].includes(role) },
     { label: "Training & Placement Cell", href: "/placements", icon: Briefcase, show: ["SUPER_ADMIN", "PLACEMENT_OFFICER", "STUDENT"].includes(role) },
     { label: "Certificates & Helpdesk", href: "/certificates", icon: FileBadge2, show: ["SUPER_ADMIN", "FINANCE_OFFICER", "STUDENT"].includes(role) },
-    { label: "Notification Sandbox & Logs", href: "/notifications", icon: BellRing, show: role === "SUPER_ADMIN" },
+    { label: "Notifications & Delivery Logs", href: "/notifications", icon: BellRing, show: role === "SUPER_ADMIN" },
     { label: "Users, RBAC & Audit Logs", href: "/users", icon: Users, show: role === "SUPER_ADMIN" },
     { label: "University Notice Board", href: "/notices", icon: Megaphone, show: true },
   ].filter((m) => m.show);

@@ -2,11 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats } from "@/lib/utils";
+import { resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const { prompt } = (await req.json()) as { prompt?: string };
@@ -14,18 +19,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Prompt required" }, { status: 400 });
   }
 
-  // Gather live PostgreSQL institutional or student context
-  const isStudent = session.user.role === "STUDENT";
-  const students = await prisma.student.findMany({
-    where: isStudent && session.user.studentId ? { id: session.user.studentId } : {},
-    take: 30,
-    include: {
-      user: { select: { name: true } },
-      program: { include: { department: true } },
-      attendances: { select: { status: true } },
-      feeInvoices: { select: { totalAmount: true, paidAmount: true, status: true } },
-    },
-  });
+  const [university, students] = await Promise.all([
+    prisma.university.findUnique({ where: { id: tenant.universityId }, select: { shortName: true } }),
+    prisma.student.findMany({
+      where: {
+        universityId: tenant.universityId,
+        ...(session.user.role === "STUDENT" && session.user.studentId ? { id: session.user.studentId } : {}),
+      },
+      take: 30,
+      include: {
+        user: { select: { name: true } },
+        program: { include: { department: true } },
+        attendances: { select: { status: true } },
+        feeInvoices: { select: { totalAmount: true, paidAmount: true, status: true } },
+      },
+    }),
+  ]);
+
+  const uniLabel = university?.shortName || "University";
 
   const atRisk = students
     .map((s) => {
@@ -43,7 +54,7 @@ export async function POST(req: NextRequest) {
     })
     .filter((x) => x.attendancePct < 75 || x.backlogs > 0 || x.cgpa < 7.0);
 
-  const contextSummary = `Role: ${session.user.role}. Total scoped students: ${students.length}. At-risk count (<75% attendance or backlogs or CGPA<7): ${atRisk.length}. Sample at-risk: ${JSON.stringify(atRisk.slice(0, 5))}`;
+  const contextSummary = `University: ${uniLabel}. Role: ${session.user.role}. Total scoped students: ${students.length}. At-risk count (<75% attendance or backlogs or CGPA<7): ${atRisk.length}. Sample at-risk: ${JSON.stringify(atRisk.slice(0, 5))}`;
 
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
@@ -59,7 +70,7 @@ export async function POST(req: NextRequest) {
             {
               parts: [
                 {
-                  text: `You are Vanguard University ERP Academic Assistant. Live database context: ${contextSummary}\n\nUser query: ${prompt}`,
+                  text: `You are ${uniLabel} Academic ERP Assistant. Live database context: ${contextSummary}\n\nUser query: ${prompt}`,
                 },
               ],
             },
@@ -90,7 +101,7 @@ export async function POST(req: NextRequest) {
         messages: [
           {
             role: "system",
-            content: `You are Vanguard University ERP Academic Assistant. Live database context: ${contextSummary}`,
+            content: `You are ${uniLabel} Academic ERP Assistant. Live database context: ${contextSummary}`,
           },
           { role: "user", content: prompt },
         ],
@@ -107,9 +118,8 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Honest non-AI deterministic fallback when no external AI key is configured
   const deterministicLines = [
-    `AI API Configuration Notice: GEMINI_API_KEY / OPENAI_API_KEY is not configured in .env. Returning deterministic PostgreSQL statistical analysis instead of simulated AI:`,
+    `${uniLabel} Deterministic PostgreSQL Analysis (No external AI API key configured):`,
     `• Scoped Records Analyzed: ${students.length} student(s)`,
     `• At-Risk Students Identified (<75% attendance, backlog > 0, or CGPA < 7.0): ${atRisk.length}`,
     ...atRisk.slice(0, 6).map(
@@ -117,12 +127,12 @@ export async function POST(req: NextRequest) {
         `  - ${r.name} (${r.enrollmentNo}, ${r.dept}): Attendance ${r.attendancePct}%, CGPA ${r.cgpa.toFixed(2)}, Backlogs ${r.backlogs}, Dues INR ${r.feeDue.toLocaleString("en-IN")}`
     ),
     atRisk.length > 0
-      ? `• Recommended Study & Intervention Plan: Prioritize attendance condonation/remedial lectures for <75% students and schedule backlog mentorship clinics.`
-      : `• Standing Summary: All analyzed students currently satisfy the 75% attendance and zero-backlog benchmarks.`,
+      ? `• Recommended Intervention: Prioritize attendance condonation/remedial classes for <75% students.`
+      : `• Institutional Academic Health is steady across all evaluated records.`,
   ];
 
   return NextResponse.json({
-    mode: "DETERMINISTIC_POSTGRES_FALLBACK",
+    mode: "DETERMINISTIC_POSTGRES",
     configured: false,
     answer: deterministicLines.join("\n"),
     atRisk,

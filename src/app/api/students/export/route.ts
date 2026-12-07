@@ -1,14 +1,21 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveAuthorizedTenant, STUDENT_DIRECTORY_ROLES } from "@/lib/rbac";
+import { csvCell } from "@/lib/security";
 
 export async function GET() {
   const session = await auth();
-  if (!session?.user || session.user.role === "STUDENT") {
+  if (!session?.user || !STUDENT_DIRECTORY_ROLES.includes(session.user.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const students = await prisma.student.findMany({
+    where: { universityId: tenant.universityId },
     orderBy: { enrollmentNo: "asc" },
     include: {
       user: { select: { name: true, email: true } },
@@ -49,7 +56,7 @@ export async function GET() {
       s.guardianPhone,
       s.status,
     ]
-      .map((val) => `"${String(val ?? "").replace(/"/g, '""')}"`)
+      .map(csvCell)
       .join(",")
   );
 
@@ -58,7 +65,7 @@ export async function GET() {
   return new NextResponse(csv, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="vanguard-students-export.csv"',
+      "Content-Disposition": 'attachment; filename="university-students-export.csv"',
     },
   });
 }

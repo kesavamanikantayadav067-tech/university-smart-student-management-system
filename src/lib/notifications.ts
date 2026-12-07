@@ -3,6 +3,7 @@ import { NotificationChannel, NotificationStatus, Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma";
 
 export interface EmailDispatchInput {
+  universityId?: string | null;
   eventType: string;
   recipientName: string;
   recipientEmail: string;
@@ -18,6 +19,7 @@ export interface EmailDispatchInput {
 }
 
 export interface WhatsAppDispatchInput {
+  universityId?: string | null;
   eventType: string;
   recipientName: string;
   recipientPhone: string;
@@ -27,7 +29,7 @@ export interface WhatsAppDispatchInput {
 
 /**
  * Event-driven Multi-Channel NotificationService (Resend / Nodemailer SMTP + Meta WhatsApp Cloud / Twilio).
- * Logs every payload to NotificationLog for the Super Admin Notification Sandbox & Delivery Console.
+ * Scoped per universityId (or null for platform-level notifications) and logged to NotificationLog.
  */
 export const NotificationService = {
   async sendEmail(input: EmailDispatchInput) {
@@ -37,6 +39,7 @@ export const NotificationService = {
 
     const resendKey = process.env.RESEND_API_KEY;
     const smtpHost = process.env.SMTP_HOST;
+    const defaultFrom = process.env.EMAIL_FROM || "UniSmart SMS <noreply@unismart.edu>";
 
     try {
       if (resendKey) {
@@ -47,7 +50,7 @@ export const NotificationService = {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            from: process.env.EMAIL_FROM || "Vanguard ERP <noreply@vanguard.edu.in>",
+            from: defaultFrom,
             to: [input.recipientEmail],
             subject: input.subject,
             html: input.html || `<p>${input.body}</p>`,
@@ -76,7 +79,7 @@ export const NotificationService = {
           auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
         });
         const info = await transporter.sendMail({
-          from: process.env.EMAIL_FROM || "noreply@vanguard.edu.in",
+          from: defaultFrom,
           to: input.recipientEmail,
           subject: input.subject,
           text: input.body,
@@ -101,6 +104,7 @@ export const NotificationService = {
 
     return prisma.notificationLog.create({
       data: {
+        universityId: input.universityId ?? null,
         channel: NotificationChannel.EMAIL,
         eventType: input.eventType,
         recipientName: input.recipientName,
@@ -128,22 +132,19 @@ export const NotificationService = {
 
     try {
       if (metaToken && phoneId) {
-        const res = await fetch(
-          `https://graph.facebook.com/v20.0/${phoneId}/messages`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${metaToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              messaging_product: "whatsapp",
-              to: input.recipientPhone.replace(/[^+\d]/g, ""),
-              type: "text",
-              text: { body: input.body },
-            }),
-          }
-        );
+        const res = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${metaToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            to: input.recipientPhone.replace(/[^+\d]/g, ""),
+            type: "text",
+            text: { body: input.body },
+          }),
+        });
         if (res.ok) {
           const data = (await res.json()) as { messages?: { id?: string }[] };
           status = NotificationStatus.SENT;
@@ -185,6 +186,7 @@ export const NotificationService = {
 
     return prisma.notificationLog.create({
       data: {
+        universityId: input.universityId ?? null,
         channel: NotificationChannel.WHATSAPP,
         eventType: input.eventType,
         recipientName: input.recipientName,
@@ -199,6 +201,8 @@ export const NotificationService = {
   },
 
   async triggerAbsenceAlert(params: {
+    universityId?: string | null;
+    universityName?: string;
     studentName: string;
     enrollmentNo: string;
     studentEmail: string;
@@ -210,9 +214,11 @@ export const NotificationService = {
     slotTime: string;
     dateLabel: string;
   }) {
-    const msg = `[Vanguard University] Attendance Alert: ${params.studentName} (${params.enrollmentNo}) was marked ABSENT in ${params.courseCode} (${params.courseTitle}) on ${params.dateLabel} (${params.slotTime}).`;
+    const uni = params.universityName || "University ERP";
+    const msg = `[${uni}] Attendance Alert: ${params.studentName} (${params.enrollmentNo}) was marked ABSENT in ${params.courseCode} (${params.courseTitle}) on ${params.dateLabel} (${params.slotTime}).`;
     return Promise.all([
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: "ABSENCE_ALERT",
         recipientName: `${params.studentName} (Guardian: ${params.guardianName})`,
         recipientPhone: params.guardianPhone,
@@ -220,6 +226,7 @@ export const NotificationService = {
         payload: params,
       }),
       this.sendEmail({
+        universityId: params.universityId,
         eventType: "ABSENCE_ALERT",
         recipientName: params.studentName,
         recipientEmail: params.guardianEmail || params.studentEmail,
@@ -231,6 +238,8 @@ export const NotificationService = {
   },
 
   async triggerShortageWarning(params: {
+    universityId?: string | null;
+    universityName?: string;
     studentName: string;
     enrollmentNo: string;
     studentEmail: string;
@@ -238,9 +247,11 @@ export const NotificationService = {
     courseCode: string;
     percentage: number;
   }) {
-    const body = `[Vanguard University] SHORTAGE WARNING: ${params.studentName} (${params.enrollmentNo}) attendance in ${params.courseCode} is ${params.percentage}% (<75%). Detention risk for End-Sem Hall Ticket.`;
+    const uni = params.universityName || "University ERP";
+    const body = `[${uni}] SHORTAGE WARNING: ${params.studentName} (${params.enrollmentNo}) attendance in ${params.courseCode} is ${params.percentage}% (below minimum threshold).`;
     return Promise.all([
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: "SHORTAGE_WARNING",
         recipientName: params.studentName,
         recipientPhone: params.guardianPhone,
@@ -248,10 +259,11 @@ export const NotificationService = {
         payload: params,
       }),
       this.sendEmail({
+        universityId: params.universityId,
         eventType: "SHORTAGE_WARNING",
         recipientName: params.studentName,
         recipientEmail: params.studentEmail,
-        subject: `URGENT: Attendance Below 75% in ${params.courseCode}`,
+        subject: `URGENT: Attendance Shortage in ${params.courseCode}`,
         body,
         payload: params,
       }),
@@ -259,6 +271,8 @@ export const NotificationService = {
   },
 
   async triggerPaymentReceipt(params: {
+    universityId?: string | null;
+    universityName?: string;
     studentName: string;
     enrollmentNo: string;
     studentEmail: string;
@@ -269,13 +283,15 @@ export const NotificationService = {
     method: string;
     pdfBytes?: Uint8Array;
   }) {
+    const uni = params.universityName || "University Accounts";
     const body = `Fee Payment Confirmed! INR ${params.amountInr.toLocaleString("en-IN")} received for ${params.studentName} (${params.enrollmentNo}) via ${params.method}. Receipt # ${params.receiptNumber}.`;
     return Promise.all([
       this.sendEmail({
+        universityId: params.universityId,
         eventType: "PAYMENT_RECEIPT",
         recipientName: params.studentName,
         recipientEmail: params.studentEmail,
-        subject: `Fee Receipt ${params.receiptNumber} — Vanguard University`,
+        subject: `Fee Receipt ${params.receiptNumber} — ${uni}`,
         body,
         payload: {
           receiptNumber: params.receiptNumber,
@@ -288,6 +304,7 @@ export const NotificationService = {
           : undefined,
       }),
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: "PAYMENT_RECEIPT",
         recipientName: params.studentName,
         recipientPhone: params.guardianPhone,
@@ -298,6 +315,8 @@ export const NotificationService = {
   },
 
   async triggerFeeReminder(params: {
+    universityId?: string | null;
+    universityName?: string;
     studentName: string;
     enrollmentNo: string;
     studentEmail: string;
@@ -306,9 +325,11 @@ export const NotificationService = {
     balanceInr: number;
     dueDateLabel: string;
   }) {
-    const body = `[Vanguard Accounts] Reminder: Invoice ${params.invoiceNumber} for ${params.studentName} (${params.enrollmentNo}) has pending dues of INR ${params.balanceInr.toLocaleString("en-IN")} due by ${params.dueDateLabel}.`;
+    const uni = params.universityName || "University Accounts";
+    const body = `[${uni}] Reminder: Invoice ${params.invoiceNumber} for ${params.studentName} (${params.enrollmentNo}) has pending dues of INR ${params.balanceInr.toLocaleString("en-IN")} due by ${params.dueDateLabel}.`;
     return Promise.all([
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: "FEE_REMINDER",
         recipientName: params.studentName,
         recipientPhone: params.guardianPhone,
@@ -316,6 +337,7 @@ export const NotificationService = {
         payload: params,
       }),
       this.sendEmail({
+        universityId: params.universityId,
         eventType: "FEE_REMINDER",
         recipientName: params.studentName,
         recipientEmail: params.studentEmail,
@@ -327,6 +349,7 @@ export const NotificationService = {
   },
 
   async triggerExamPublished(params: {
+    universityId?: string | null;
     studentName: string;
     enrollmentNo: string;
     studentEmail: string;
@@ -336,6 +359,7 @@ export const NotificationService = {
   }) {
     return Promise.all([
       this.sendEmail({
+        universityId: params.universityId,
         eventType: params.eventType,
         recipientName: params.studentName,
         recipientEmail: params.studentEmail,
@@ -347,6 +371,7 @@ export const NotificationService = {
         payload: params,
       }),
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: params.eventType,
         recipientName: params.studentName,
         recipientPhone: params.guardianPhone,
@@ -357,6 +382,7 @@ export const NotificationService = {
   },
 
   async triggerPlacementDriveAlert(params: {
+    universityId?: string | null;
     studentName: string;
     studentEmail: string;
     studentPhone: string;
@@ -368,6 +394,7 @@ export const NotificationService = {
     const body = `[T&P Cell] Eligible Campus Drive: ${params.companyName} (${params.roleTitle}, ${params.packageLpa} LPA). Apply via Placement Portal before ${params.deadlineLabel}.`;
     return Promise.all([
       this.sendWhatsApp({
+        universityId: params.universityId,
         eventType: "PLACEMENT_DRIVE",
         recipientName: params.studentName,
         recipientPhone: params.studentPhone,
@@ -375,6 +402,7 @@ export const NotificationService = {
         payload: params,
       }),
       this.sendEmail({
+        universityId: params.universityId,
         eventType: "PLACEMENT_DRIVE",
         recipientName: params.studentName,
         recipientEmail: params.studentEmail,

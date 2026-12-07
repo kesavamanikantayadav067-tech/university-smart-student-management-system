@@ -1,21 +1,51 @@
-import { FINANCE_STAFF_ROLES, requireRole } from "@/lib/rbac";
+import { FINANCE_STAFF_ROLES, requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { CertificatesClient } from "@/components/certificates/certificates-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function CertificatesPage() {
-  const user = await requireRole([...FINANCE_STAFF_ROLES, "STUDENT", "PARENT"]);
+  const { user, universityId } = await requireTenantContext([
+    ...FINANCE_STAFF_ROLES,
+    "EXAM_CONTROLLER",
+    "RECEPTIONIST",
+    "STUDENT",
+    "PARENT",
+  ]);
   const isStudent = user.role === "STUDENT";
+  const isParent = user.role === "PARENT";
+  const parentChildrenIds =
+    isParent && user.parentId
+      ? (
+          await prisma.student.findMany({
+            where: { universityId, parentId: user.parentId },
+            select: { id: true },
+          })
+        ).map((s) => s.id)
+      : [];
 
   const [requests, tickets] = await Promise.all([
     prisma.certificateRequest.findMany({
-      where: isStudent && user.studentId ? { studentId: user.studentId } : {},
+      where: {
+        universityId,
+        ...(isStudent && user.studentId
+          ? { studentId: user.studentId }
+          : isParent
+          ? { studentId: { in: parentChildrenIds } }
+          : {}),
+      },
       orderBy: { createdAt: "desc" },
       include: { student: { include: { user: { select: { name: true } } } } },
     }),
     prisma.helpdeskTicket.findMany({
-      where: isStudent && user.studentId ? { studentId: user.studentId } : {},
+      where: {
+        universityId,
+        ...(isStudent && user.studentId
+          ? { studentId: user.studentId }
+          : isParent
+          ? { raisedByUserId: user.id }
+          : {}),
+      },
       orderBy: { createdAt: "desc" },
       include: { student: { include: { user: { select: { name: true } } } } },
     }),

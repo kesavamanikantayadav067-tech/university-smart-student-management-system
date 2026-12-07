@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCircle2, ChevronLeft, ChevronRight, UserPlus } from "lucide-react";
@@ -39,36 +40,56 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
   const [form, setForm] = React.useState(() => ({
     name: "",
     email: "",
-    phone: "+919880109999",
-    dateOfBirth: "2006-05-14",
+    phone: "",
+    dateOfBirth: "2006-01-01",
     gender: "Female",
     bloodGroup: "O+",
     categoryQuota: CategoryQuota.GENERAL as CategoryQuota,
-    address: "104 Tech Park Road, Bengaluru",
-    apaarAbcId: `4920${Math.floor(10000000 + Math.random() * 89999999)}`,
+    address: "",
+    apaarAbcId: "",
     programId: defaultProg?.id ?? "",
     batchId: defaultBatch?.id ?? "",
     sectionId: defaultSection?.id ?? "",
     guardianName: "",
     guardianRelation: "Father",
-    guardianPhone: "+919845009999",
+    guardianPhone: "",
     guardianEmail: "",
     marksheet10th: true,
     marksheet12th: true,
     idProof: true,
-    transferCert: true,
-    photo: true,
+    transferCert: false,
+    photo: false,
   }));
+
+  if (programs.length === 0) {
+    return (
+      <Card className="max-w-2xl mx-auto">
+        <CardHeader>
+          <CardTitle>Academic Structure Required First</CardTitle>
+          <CardDescription>
+            Create at least one Faculty/School, Department, Program, Batch, Semester, and Section before enrolling students.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button asChild>
+            <Link href="/academics">Configure University Academics &rarr;</Link>
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   const selectedProgram = programs.find((p) => p.id === form.programId) ?? programs[0];
   const selectedBatch =
     selectedProgram?.batches.find((b) => b.id === form.batchId) ?? selectedProgram?.batches[0];
-  const sections = selectedBatch?.semesters.flatMap((s) =>
-    s.sections.map((sec) => ({ id: sec.id, label: `Sem ${s.semesterNumber} - Section ${sec.name}` }))
-  ) ?? [];
+  const sections =
+    selectedBatch?.semesters.flatMap((s) =>
+      s.sections.map((sec) => ({ id: sec.id, label: `Sem ${s.semesterNumber} - Section ${sec.name}` }))
+    ) ?? [];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     try {
       const res = await registerStudentAction(form);
@@ -91,7 +112,7 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
               <UserPlus className="h-5 w-5 text-primary" /> University Student Onboarding
             </CardTitle>
             <CardDescription>
-              Step {step} of 3 • Generates Enrollment ID, APAAR/ABC ID, QR Signature & Semester Invoice
+              Step {step} of 3 • Generates Enrollment ID, APAAR/ABC ID, QR Signature &amp; Semester Invoice
             </CardDescription>
           </div>
           <div className="flex gap-1.5">
@@ -110,26 +131,26 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>Full Name</Label>
-                <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Ishaan Deshpande" />
+                <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Student full name" />
               </div>
               <div className="space-y-1.5">
                 <Label>Institutional Email</Label>
-                <Input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="ishaan.d@vanguard.edu.in" />
+                <Input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="student@university.edu" />
               </div>
               <div className="space-y-1.5">
                 <Label>Mobile Number</Label>
-                <Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                <Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="+91..." />
               </div>
               <div className="space-y-1.5">
                 <Label>APAAR / ABC ID (12-digit)</Label>
-                <Input required className="font-mono" value={form.apaarAbcId} onChange={(e) => setForm({ ...form, apaarAbcId: e.target.value })} />
+                <Input required className="font-mono" minLength={10} maxLength={16} value={form.apaarAbcId} onChange={(e) => setForm({ ...form, apaarAbcId: e.target.value })} placeholder="12-digit APAAR/ABC ID" />
               </div>
               <div className="space-y-1.5">
                 <Label>Date of Birth</Label>
                 <Input type="date" required value={form.dateOfBirth} onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <Label>Gender & Blood Group</Label>
+                <Label>Gender &amp; Blood Group</Label>
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     className="h-9 rounded-md border border-input bg-background px-3 text-sm"
@@ -140,12 +161,12 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
                     <option value="Male">Male</option>
                     <option value="Other">Other</option>
                   </select>
-                  <Input value={form.bloodGroup} onChange={(e) => setForm({ ...form, bloodGroup: e.target.value })} />
+                  <Input value={form.bloodGroup} onChange={(e) => setForm({ ...form, bloodGroup: e.target.value })} placeholder="O+" />
                 </div>
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label>Residential Address</Label>
-                <Input required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+                <Input required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Permanent / Residential address" />
               </div>
             </div>
           )}
@@ -187,7 +208,7 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
                 </select>
               </div>
               <div className="space-y-1.5">
-                <Label>Semester & Section</Label>
+                <Label>Semester &amp; Section</Label>
                 <select
                   className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                   value={form.sectionId}
@@ -218,19 +239,19 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label>Guardian Full Name</Label>
-                  <Input required value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} placeholder="Rajesh Deshpande" />
+                  <Input required value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} placeholder="Parent / Guardian name" />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Relation</Label>
                   <Input required value={form.guardianRelation} onChange={(e) => setForm({ ...form, guardianRelation: e.target.value })} />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Guardian WhatsApp Phone</Label>
-                  <Input required value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} />
+                  <Label>Guardian Phone</Label>
+                  <Input required value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} placeholder="+91..." />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Guardian Email</Label>
-                  <Input type="email" required value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} placeholder="parent@gmail.com" />
+                  <Input type="email" required value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} placeholder="guardian@example.com" />
                 </div>
               </div>
 
@@ -241,9 +262,9 @@ export function AdmissionForm({ programs }: { programs: ProgramOption[] }) {
                 {[
                   { key: "marksheet10th", label: "10th Board Marksheet Verified" },
                   { key: "marksheet12th", label: "12th / Qualifying Marksheet Verified" },
-                  { key: "idProof", label: "Aadhaar / Passport Government ID Verified" },
+                  { key: "idProof", label: "Government Photo ID Verified" },
                   { key: "transferCert", label: "Original Transfer / Migration Certificate" },
-                  { key: "photo", label: "Biometric Photo & Signature Uploaded" },
+                  { key: "photo", label: "Student Photograph Ready" },
                 ].map((doc) => (
                   <label key={doc.key} className="flex items-center gap-2 text-sm cursor-pointer">
                     <input

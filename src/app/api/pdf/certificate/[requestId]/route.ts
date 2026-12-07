@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildCertificatePdf } from "@/lib/pdf";
 import { formatDate } from "@/lib/utils";
+import { assertTenantOwnership, resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function GET(
   req: NextRequest,
@@ -12,11 +13,16 @@ export async function GET(
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const { requestId } = await params;
   const cert = await prisma.certificateRequest.findUnique({
     where: { id: requestId },
     include: {
+      university: { select: { name: true, logoUrl: true } },
       student: {
         include: {
           user: { select: { name: true } },
@@ -29,15 +35,18 @@ export async function GET(
   if (!cert || cert.status !== "ISSUED") {
     return NextResponse.json({ error: "Issued certificate not found" }, { status: 404 });
   }
+  await assertTenantOwnership(cert.universityId, tenant.universityId, session.user, "Certificate.PDF");
 
   if (session.user.role === "STUDENT" && session.user.studentId !== cert.studentId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const origin = req.nextUrl.origin;
-  const verifyUrl = `${origin}/verify/student/${cert.student.enrollmentNo}?sig=${cert.student.qrSignature}`;
+  const verifyUrl = `${origin}/verify/student/${encodeURIComponent(cert.student.enrollmentNo)}?sig=${cert.student.qrSignature}`;
 
   const pdfBytes = await buildCertificatePdf({
+    universityName: cert.university.name,
+    universityLogoUrl: cert.university.logoUrl,
     issuedCode: cert.issuedCode || cert.requestNumber,
     certificateType: cert.certificateType,
     studentName: cert.student.user.name,

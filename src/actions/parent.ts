@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { assertRoleAction } from "@/lib/rbac";
+import { assertTenantAction, assertTenantOwnership } from "@/lib/rbac";
 
 export async function sendParentMessageAction(input: {
   studentId: string;
@@ -11,17 +11,25 @@ export async function sendParentMessageAction(input: {
   subject: string;
   message: string;
 }) {
-  const actor = await assertRoleAction([Role.PARENT, Role.SUPER_ADMIN]);
-  const parent = actor.parentId
-    ? await prisma.parentProfile.findUnique({ where: { id: actor.parentId } })
-    : await prisma.parentProfile.findFirst();
+  const tenant = await assertTenantAction([Role.PARENT, Role.COLLEGE_ADMIN]);
+  const parent = tenant.user.parentId
+    ? await prisma.parentProfile.findUnique({ where: { id: tenant.user.parentId } })
+    : await prisma.parentProfile.findFirst({ where: { universityId: tenant.universityId } });
   if (!parent) throw new Error("Parent profile not found.");
 
-  // Verify child belongs to parent
-  const child = await prisma.student.findFirst({
-    where: { id: input.studentId, ...(actor.role === Role.PARENT ? { parentId: parent.id } : {}) },
-  });
+  const [child, faculty] = await Promise.all([
+    prisma.student.findFirst({
+      where: {
+        id: input.studentId,
+        universityId: tenant.universityId,
+        ...(tenant.user.role === Role.PARENT ? { parentId: parent.id } : {}),
+      },
+    }),
+    prisma.facultyProfile.findUnique({ where: { id: input.facultyId } }),
+  ]);
   if (!child) throw new Error("Forbidden: Student is not linked to this parent account.");
+  if (!faculty) throw new Error("Faculty not found.");
+  await assertTenantOwnership(faculty.universityId, tenant.universityId, tenant.user, "ParentMessage.Faculty");
 
   const msg = await prisma.parentMessage.create({
     data: {
@@ -44,12 +52,24 @@ export async function submitParentComplaintAction(input: {
   subject: string;
   description: string;
 }) {
-  const actor = await assertRoleAction([Role.PARENT]);
+  const tenant = await assertTenantAction([Role.PARENT]);
+  if (!tenant.user.parentId) throw new Error("Parent profile missing.");
+
+  const child = await prisma.student.findFirst({
+    where: {
+      id: input.studentId,
+      universityId: tenant.universityId,
+      parentId: tenant.user.parentId,
+    },
+  });
+  if (!child) throw new Error("Forbidden: Child not linked to parent account.");
+
   const ticket = await prisma.helpdeskTicket.create({
     data: {
-      ticketNumber: `TKT-PAR-${Date.now().toString().slice(-4)}`,
-      studentId: input.studentId,
-      raisedByUserId: actor.id,
+      universityId: tenant.universityId,
+      ticketNumber: `TKT-PAR-${Date.now().toString().slice(-6)}`,
+      studentId: child.id,
+      raisedByUserId: tenant.user.id,
       category: input.category,
       priority: input.priority,
       subject: input.subject,

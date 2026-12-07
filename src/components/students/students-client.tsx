@@ -9,12 +9,20 @@ import { Download, Eye, FileSpreadsheet, Upload, UserPlus } from "lucide-react";
 import { DataTable } from "@/components/ui/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 
 export interface StudentRow {
   id: string;
   name: string;
   email: string;
+  photoUrl?: string | null;
   enrollmentNo: string;
   apaarAbcId: string;
   programCode: string;
@@ -87,11 +95,29 @@ export function StudentsClient({
       accessorKey: "name",
       header: "Student",
       cell: ({ row }) => (
-        <div>
-          <Link href={`/students/${row.original.id}`} className="font-medium hover:text-primary hover:underline">
-            {row.original.name}
-          </Link>
-          <p className="text-xs text-muted-foreground">{row.original.email}</p>
+        <div className="flex items-center gap-2.5">
+          {row.original.photoUrl ? (
+            <img
+              src={row.original.photoUrl}
+              alt={row.original.name}
+              className="h-9 w-9 rounded-lg object-cover border border-border shrink-0"
+            />
+          ) : (
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary text-xs font-bold">
+              {row.original.name
+                .split(" ")
+                .map((p) => p[0])
+                .join("")
+                .slice(0, 2)
+                .toUpperCase()}
+            </div>
+          )}
+          <div>
+            <Link href={`/students/${row.original.id}`} className="font-medium hover:text-primary hover:underline">
+              {row.original.name}
+            </Link>
+            <p className="text-xs text-muted-foreground">{row.original.email}</p>
+          </div>
         </div>
       ),
     },
@@ -128,12 +154,21 @@ export function StudentsClient({
       ),
     },
     {
+      accessorKey: "status",
+      header: "Status",
+      cell: ({ row }) => (
+        <Badge variant={row.original.status === "ACTIVE" ? "outline" : "secondary"} className="text-[10px]">
+          {row.original.status}
+        </Badge>
+      ),
+    },
+    {
       id: "actions",
       header: "Profile & ID",
       cell: ({ row }) => (
         <Button asChild size="sm" variant="outline">
           <Link href={`/students/${row.original.id}`}>
-            <Eye className="h-3.5 w-3.5 mr-1" /> QR Profile
+            <Eye className="h-3.5 w-3.5 mr-1" /> Profile &amp; ID
           </Link>
         </Button>
       ),
@@ -146,7 +181,7 @@ export function StudentsClient({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Student Directory</h1>
           <p className="text-sm text-muted-foreground">
-            {rows.length} enrolled students across programs, batches, and semesters
+            {rows.length} enrolled student(s) inside this university environment
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

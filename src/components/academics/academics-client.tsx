@@ -1,14 +1,20 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { BookOpen, Building2, CalendarCheck2, Plus, Users } from "lucide-react";
+import { BookOpen, Building2, CalendarCheck2, GraduationCap, Layers, Plus, UserPlus, Users } from "lucide-react";
 import { CourseType, LeaveStatus } from "@prisma/client";
 import {
   createAcademicEventAction,
+  createBatchAndSemesterAction,
   createCourseAction,
+  createCourseOfferingAction,
   createDepartmentAction,
+  createFacultyMemberAction,
+  createFacultySchoolAction,
   createLessonPlanAction,
+  createProgramAction,
   reviewFacultyLeaveAction,
   submitFacultyLeaveAction,
   toggleLessonPlanStatusAction,
@@ -25,7 +31,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 export interface AcademicsData {
   schools: { id: string; name: string; code: string; deanName: string }[];
   departments: { id: string; name: string; code: string; hodName: string | null; schoolName: string }[];
-  programs: { id: string; name: string; code: string; degreeLevel: string; totalCreditsRequired: number }[];
+  programs: {
+    id: string;
+    name: string;
+    code: string;
+    degreeLevel: string;
+    totalCreditsRequired: number;
+    departmentCode?: string;
+  }[];
+  batches: { id: string; name: string; startYear: number; endYear: number; programCode: string }[];
+  semesters: { id: string; label: string; semesterNumber: number; batchLabel: string }[];
+  sections: { id: string; semesterId: string; label: string }[];
   courses: {
     id: string;
     code: string;
@@ -57,7 +73,7 @@ export interface AcademicsData {
   }[];
   events: { id: string; title: string; eventType: string; startDate: string; endDate: string; description: string | null }[];
   lessonPlans: { id: string; courseCode: string; unitNumber: number; topicTitle: string; plannedDate: string; status: string }[];
-  offerings: { id: string; label: string }[];
+  offerings: { id: string; label: string; facultyName?: string; semesterLabel?: string }[];
   salaries: { id: string; facultyName: string; monthLabel: string; basicPay: number; allowances: number; deductions: number; netSalary: number; status: string }[];
 }
 
@@ -70,9 +86,59 @@ export function AcademicsClient({
   isAdmin: boolean;
   isFaculty: boolean;
 }) {
-  const [courseOpen, setCourseOpen] = React.useState(false);
+  const router = useRouter();
+  const [schoolOpen, setSchoolOpen] = React.useState(false);
   const [deptOpen, setDeptOpen] = React.useState(false);
+  const [progOpen, setProgOpen] = React.useState(false);
+  const [batchOpen, setBatchOpen] = React.useState(false);
+  const [facOpen, setFacOpen] = React.useState(false);
+  const [courseOpen, setCourseOpen] = React.useState(false);
+  const [offeringOpen, setOfferingOpen] = React.useState(false);
   const [leaveOpen, setLeaveOpen] = React.useState(false);
+
+  const [schoolForm, setSchoolForm] = React.useState({ name: "", code: "", deanName: "" });
+  const [progForm, setProgForm] = React.useState({
+    departmentId: data.departments[0]?.id ?? "",
+    name: "",
+    code: "",
+    degreeLevel: "Undergraduate",
+    durationSemesters: 8,
+    totalCreditsRequired: 160,
+  });
+  const [batchForm, setBatchForm] = React.useState(() => {
+    const now = new Date();
+    const end = new Date(now.getTime() + 150 * 86400000);
+    return {
+      programId: data.programs[0]?.id ?? "",
+      batchName: `${now.getFullYear()}-${now.getFullYear() + 4}`,
+      startYear: now.getFullYear(),
+      endYear: now.getFullYear() + 4,
+      semesterNumber: 1,
+      semesterLabel: "Semester 1",
+      startDate: now.toISOString().slice(0, 10),
+      endDate: end.toISOString().slice(0, 10),
+      sectionName: "A",
+      roomNumber: "Room 101",
+    };
+  });
+  const [facForm, setFacForm] = React.useState({
+    name: "",
+    email: "",
+    phone: "",
+    password: "",
+    departmentId: data.departments[0]?.id ?? "",
+    employeeId: "",
+    designation: "Assistant Professor",
+    isHod: false,
+    qualification: "",
+    specialization: "",
+  });
+  const [offeringForm, setOfferingForm] = React.useState({
+    courseId: data.courses[0]?.id ?? "",
+    sectionId: data.sections[0]?.id ?? "",
+    semesterId: data.sections[0]?.semesterId ?? data.semesters[0]?.id ?? "",
+    facultyId: data.faculty[0]?.id ?? "",
+  });
 
   const [courseForm, setCourseForm] = React.useState({
     departmentId: data.departments[0]?.id ?? "",
@@ -118,12 +184,96 @@ export function AcademicsClient({
     plannedDate: "2026-12-10",
   });
 
+  const handleCreateSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await createFacultySchoolAction(schoolForm);
+      toast.success("Faculty / School created.");
+      setSchoolOpen(false);
+      setSchoolForm({ name: "", code: "", deanName: "" });
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to create school");
+    }
+  };
+
+  const handleCreateProgram = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await createProgramAction({
+        ...progForm,
+        departmentId: progForm.departmentId || data.departments[0]?.id || "",
+      });
+      toast.success("Academic program created.");
+      setProgOpen(false);
+      setProgForm((f) => ({ ...f, name: "", code: "" }));
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to create program");
+    }
+  };
+
+  const handleCreateBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await createBatchAndSemesterAction({
+        ...batchForm,
+        programId: batchForm.programId || data.programs[0]?.id || "",
+      });
+      toast.success("Batch, semester & section saved.");
+      setBatchOpen(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to create batch/section");
+    }
+  };
+
+  const handleCreateFaculty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await createFacultyMemberAction({
+        ...facForm,
+        departmentId: facForm.departmentId || data.departments[0]?.id || "",
+      });
+      toast.success("Faculty member onboarded.");
+      setFacOpen(false);
+      setFacForm((f) => ({ ...f, name: "", email: "", phone: "", password: "", employeeId: "" }));
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to onboard faculty");
+    }
+  };
+
+  const handleCreateOffering = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const sectionId = offeringForm.sectionId || data.sections[0]?.id || "";
+      const selectedSec = data.sections.find((s) => s.id === sectionId);
+      await createCourseOfferingAction({
+        courseId: offeringForm.courseId || data.courses[0]?.id || "",
+        sectionId,
+        semesterId: selectedSec?.semesterId || offeringForm.semesterId || data.semesters[0]?.id || "",
+        facultyId: offeringForm.facultyId || data.faculty[0]?.id || "",
+      });
+      toast.success("Course offering assigned.");
+      setOfferingOpen(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to assign offering");
+    }
+  };
+
   const handleCreateCourse = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await createCourseAction(courseForm);
+      await createCourseAction({
+        ...courseForm,
+        departmentId: courseForm.departmentId || data.departments[0]?.id || "",
+        programId: courseForm.programId || data.programs[0]?.id || "",
+      });
       toast.success("Credit course added to university curriculum.");
       setCourseOpen(false);
+      router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create course");
     }
@@ -132,9 +282,13 @@ export function AcademicsClient({
   const handleCreateDept = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await createDepartmentAction(deptForm);
+      await createDepartmentAction({
+        ...deptForm,
+        facultySchoolId: deptForm.facultySchoolId || data.schools[0]?.id || "",
+      });
       toast.success("Department created.");
       setDeptOpen(false);
+      router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create department");
     }
@@ -146,6 +300,7 @@ export function AcademicsClient({
       await submitFacultyLeaveAction(leaveForm);
       toast.success("Leave request submitted for Registrar review.");
       setLeaveOpen(false);
+      router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to submit leave");
     }
@@ -162,28 +317,186 @@ export function AcademicsClient({
         </div>
         <div className="flex flex-wrap gap-2">
           {isAdmin && (
-            <Dialog open={deptOpen} onOpenChange={setDeptOpen}>
-              <DialogTrigger asChild>
-                <Button size="sm" variant="outline"><Building2 className="h-4 w-4 mr-1.5" /> Add Department</Button>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader><DialogTitle>Create Academic Department</DialogTitle></DialogHeader>
-                <form onSubmit={handleCreateDept} className="space-y-3">
-                  <div>
-                    <Label>Faculty / School</Label>
-                    <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={deptForm.facultySchoolId} onChange={(e) => setDeptForm({ ...deptForm, facultySchoolId: e.target.value })}>
-                      {data.schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div><Label>Dept Name</Label><Input required value={deptForm.name} onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })} placeholder="Mechanical Engineering" /></div>
-                    <div><Label>Code</Label><Input required value={deptForm.code} onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })} placeholder="MECH" /></div>
-                  </div>
-                  <div><Label>HOD Name</Label><Input value={deptForm.hodName} onChange={(e) => setDeptForm({ ...deptForm, hodName: e.target.value })} placeholder="Prof. Dr. R. Rao" /></div>
-                  <Button type="submit" className="w-full">Save Department</Button>
-                </form>
-              </DialogContent>
-            </Dialog>
+            <>
+              <Dialog open={schoolOpen} onOpenChange={setSchoolOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline"><Layers className="h-4 w-4 mr-1.5" /> Add School</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Create Faculty / School</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateSchool} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>School Name</Label><Input required value={schoolForm.name} onChange={(e) => setSchoolForm({ ...schoolForm, name: e.target.value })} placeholder="School of Engineering" /></div>
+                      <div><Label>Code</Label><Input required value={schoolForm.code} onChange={(e) => setSchoolForm({ ...schoolForm, code: e.target.value })} placeholder="SOE" /></div>
+                    </div>
+                    <div><Label>Dean Name</Label><Input required value={schoolForm.deanName} onChange={(e) => setSchoolForm({ ...schoolForm, deanName: e.target.value })} placeholder="Prof. Dr. S. Nair" /></div>
+                    <Button type="submit" className="w-full">Create School</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={deptOpen} onOpenChange={setDeptOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={data.schools.length === 0}><Building2 className="h-4 w-4 mr-1.5" /> Add Dept</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Create Academic Department</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateDept} className="space-y-3">
+                    <div>
+                      <Label>Faculty / School</Label>
+                      <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={deptForm.facultySchoolId} onChange={(e) => setDeptForm({ ...deptForm, facultySchoolId: e.target.value })}>
+                        {data.schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Dept Name</Label><Input required value={deptForm.name} onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })} placeholder="Computer Science" /></div>
+                      <div><Label>Code</Label><Input required value={deptForm.code} onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })} placeholder="CSE" /></div>
+                    </div>
+                    <div><Label>HOD Name</Label><Input value={deptForm.hodName} onChange={(e) => setDeptForm({ ...deptForm, hodName: e.target.value })} placeholder="Head of Department" /></div>
+                    <Button type="submit" className="w-full">Save Department</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={progOpen} onOpenChange={setProgOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={data.departments.length === 0}><GraduationCap className="h-4 w-4 mr-1.5" /> Add Program</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Create Academic Program</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateProgram} className="space-y-3">
+                    <div>
+                      <Label>Department</Label>
+                      <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={progForm.departmentId} onChange={(e) => setProgForm({ ...progForm, departmentId: e.target.value })}>
+                        {data.departments.map((d) => <option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Program Name</Label><Input required value={progForm.name} onChange={(e) => setProgForm({ ...progForm, name: e.target.value })} placeholder="B.Tech CSE" /></div>
+                      <div><Label>Code</Label><Input required value={progForm.code} onChange={(e) => setProgForm({ ...progForm, code: e.target.value })} placeholder="BTECH-CSE" /></div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div><Label>Degree</Label><Input required value={progForm.degreeLevel} onChange={(e) => setProgForm({ ...progForm, degreeLevel: e.target.value })} /></div>
+                      <div><Label>Semesters</Label><Input type="number" min={1} max={12} value={progForm.durationSemesters} onChange={(e) => setProgForm({ ...progForm, durationSemesters: Number(e.target.value) })} /></div>
+                      <div><Label>Credits</Label><Input type="number" min={20} max={300} value={progForm.totalCreditsRequired} onChange={(e) => setProgForm({ ...progForm, totalCreditsRequired: Number(e.target.value) })} /></div>
+                    </div>
+                    <Button type="submit" className="w-full">Save Program</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={data.programs.length === 0}><CalendarCheck2 className="h-4 w-4 mr-1.5" /> Add Batch / Section</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Create Batch, Semester &amp; Section</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateBatch} className="space-y-3">
+                    <div>
+                      <Label>Program</Label>
+                      <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={batchForm.programId} onChange={(e) => setBatchForm({ ...batchForm, programId: e.target.value })}>
+                        {data.programs.map((p) => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div><Label>Batch Name</Label><Input required value={batchForm.batchName} onChange={(e) => setBatchForm({ ...batchForm, batchName: e.target.value })} /></div>
+                      <div><Label>Start Year</Label><Input type="number" value={batchForm.startYear} onChange={(e) => setBatchForm({ ...batchForm, startYear: Number(e.target.value) })} /></div>
+                      <div><Label>End Year</Label><Input type="number" value={batchForm.endYear} onChange={(e) => setBatchForm({ ...batchForm, endYear: Number(e.target.value) })} /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Semester #</Label><Input type="number" min={1} max={12} value={batchForm.semesterNumber} onChange={(e) => setBatchForm({ ...batchForm, semesterNumber: Number(e.target.value), semesterLabel: `Semester ${e.target.value}` })} /></div>
+                      <div><Label>Semester Label</Label><Input required value={batchForm.semesterLabel} onChange={(e) => setBatchForm({ ...batchForm, semesterLabel: e.target.value })} /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Start Date</Label><Input type="date" required value={batchForm.startDate} onChange={(e) => setBatchForm({ ...batchForm, startDate: e.target.value })} /></div>
+                      <div><Label>End Date</Label><Input type="date" required value={batchForm.endDate} onChange={(e) => setBatchForm({ ...batchForm, endDate: e.target.value })} /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Section</Label><Input required value={batchForm.sectionName} onChange={(e) => setBatchForm({ ...batchForm, sectionName: e.target.value })} placeholder="A" /></div>
+                      <div><Label>Room</Label><Input required value={batchForm.roomNumber} onChange={(e) => setBatchForm({ ...batchForm, roomNumber: e.target.value })} placeholder="AB-101" /></div>
+                    </div>
+                    <Button type="submit" className="w-full">Save Batch &amp; Section</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={facOpen} onOpenChange={setFacOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={data.departments.length === 0}><UserPlus className="h-4 w-4 mr-1.5" /> Add Faculty</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Onboard Faculty Member</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateFaculty} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Full Name</Label><Input required value={facForm.name} onChange={(e) => setFacForm({ ...facForm, name: e.target.value })} /></div>
+                      <div><Label>Employee ID</Label><Input required value={facForm.employeeId} onChange={(e) => setFacForm({ ...facForm, employeeId: e.target.value })} placeholder="FAC-101" /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Email</Label><Input type="email" required value={facForm.email} onChange={(e) => setFacForm({ ...facForm, email: e.target.value })} /></div>
+                      <div><Label>Phone</Label><Input required value={facForm.phone} onChange={(e) => setFacForm({ ...facForm, phone: e.target.value })} /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <Label>Department</Label>
+                        <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={facForm.departmentId} onChange={(e) => setFacForm({ ...facForm, departmentId: e.target.value })}>
+                          {data.departments.map((d) => <option key={d.id} value={d.id}>{d.code}</option>)}
+                        </select>
+                      </div>
+                      <div><Label>Designation</Label><Input required value={facForm.designation} onChange={(e) => setFacForm({ ...facForm, designation: e.target.value })} /></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label>Qualification</Label><Input required value={facForm.qualification} onChange={(e) => setFacForm({ ...facForm, qualification: e.target.value })} placeholder="Ph.D." /></div>
+                      <div><Label>Specialization</Label><Input required value={facForm.specialization} onChange={(e) => setFacForm({ ...facForm, specialization: e.target.value })} placeholder="Distributed Systems" /></div>
+                    </div>
+                    <div><Label>Initial Password (10+ chars, upper/lower/digit/symbol)</Label><Input type="password" required value={facForm.password} onChange={(e) => setFacForm({ ...facForm, password: e.target.value })} /></div>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox" checked={facForm.isHod} onChange={(e) => setFacForm({ ...facForm, isHod: e.target.checked })} />
+                      Assign as Head of Department (DEPARTMENT_HEAD)
+                    </label>
+                    <Button type="submit" className="w-full">Onboard Faculty</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={offeringOpen} onOpenChange={setOfferingOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={data.courses.length === 0 || data.sections.length === 0 || data.faculty.length === 0}>
+                    Assign Offering
+                  </Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Assign Course Offering</DialogTitle></DialogHeader>
+                  <form onSubmit={handleCreateOffering} className="space-y-3">
+                    <div>
+                      <Label>Credit Course</Label>
+                      <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={offeringForm.courseId} onChange={(e) => setOfferingForm({ ...offeringForm, courseId: e.target.value })}>
+                        {data.courses.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.title}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <Label>Batch / Semester / Section</Label>
+                      <select
+                        className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                        value={offeringForm.sectionId}
+                        onChange={(e) => {
+                          const sec = data.sections.find((s) => s.id === e.target.value);
+                          setOfferingForm({ ...offeringForm, sectionId: e.target.value, semesterId: sec?.semesterId || offeringForm.semesterId });
+                        }}
+                      >
+                        {data.sections.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <Label>Faculty Instructor</Label>
+                      <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={offeringForm.facultyId} onChange={(e) => setOfferingForm({ ...offeringForm, facultyId: e.target.value })}>
+                        {data.faculty.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.departmentCode})</option>)}
+                      </select>
+                    </div>
+                    <Button type="submit" className="w-full">Create Course Offering</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            </>
           )}
 
           <Dialog open={courseOpen} onOpenChange={setCourseOpen}>
@@ -271,22 +584,60 @@ export function AcademicsClient({
           </Card>
         </TabsContent>
 
-        <TabsContent value="hierarchy" className="mt-4 grid gap-4 md:grid-cols-3">
-          {data.departments.map((d) => (
-            <Card key={d.id}>
-              <CardHeader>
-                <div className="flex justify-between items-center">
-                  <Badge variant="info" className="font-mono">{d.code}</Badge>
-                  <BookOpen className="h-4 w-4 text-muted-foreground" />
-                </div>
-                <CardTitle className="text-base mt-2">{d.name}</CardTitle>
-                <CardDescription>{d.schoolName}</CardDescription>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground">
-                HOD: <span className="font-semibold text-foreground">{d.hodName || "TBA"}</span>
+        <TabsContent value="hierarchy" className="mt-4 space-y-6">
+          <div className="grid gap-4 md:grid-cols-3">
+            {data.departments.map((d) => (
+              <Card key={d.id}>
+                <CardHeader>
+                  <div className="flex justify-between items-center">
+                    <Badge variant="info" className="font-mono">{d.code}</Badge>
+                    <BookOpen className="h-4 w-4 text-muted-foreground" />
+                  </div>
+                  <CardTitle className="text-base mt-2">{d.name}</CardTitle>
+                  <CardDescription>{d.schoolName}</CardDescription>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground">
+                  HOD: <span className="font-semibold text-foreground">{d.hodName || "TBA"}</span>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader><CardTitle className="text-base">Academic Programs ({data.programs.length})</CardTitle></CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {data.programs.length === 0 ? (
+                  <p className="text-muted-foreground">No academic programs created yet.</p>
+                ) : (
+                  data.programs.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between rounded-lg border border-border p-2.5">
+                      <div>
+                        <p className="font-semibold">{p.name}</p>
+                        <p className="text-muted-foreground font-mono">{p.code} • {p.degreeLevel}</p>
+                      </div>
+                      <Badge variant="secondary" className="font-mono">{p.totalCreditsRequired} Cr</Badge>
+                    </div>
+                  ))
+                )}
               </CardContent>
             </Card>
-          ))}
+
+            <Card>
+              <CardHeader><CardTitle className="text-base">Batches &amp; Active Sections ({data.sections.length})</CardTitle></CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {data.sections.length === 0 ? (
+                  <p className="text-muted-foreground">No batches or sections created yet.</p>
+                ) : (
+                  data.sections.map((sec) => (
+                    <div key={sec.id} className="rounded-lg border border-border p-2.5 font-mono">
+                      {sec.label}
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </div>
         </TabsContent>
 
         <TabsContent value="workload" className="mt-4 space-y-4">

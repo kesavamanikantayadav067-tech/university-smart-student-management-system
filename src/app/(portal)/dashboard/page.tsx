@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   AlertTriangle,
   Award,
@@ -17,10 +18,11 @@ import {
   ShieldCheck,
   Sparkles,
   TrendingUp,
+  UserCheck,
   UserPlus,
   Users,
 } from "lucide-react";
-import { EXECUTIVE_ADMIN_ROLES, requireUser, ROLE_LABELS } from "@/lib/rbac";
+import { resolveAuthorizedTenant, requireUser, ROLE_LABELS, UNIVERSITY_ADMIN_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats, formatCurrency, formatDate } from "@/lib/utils";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,8 +34,19 @@ export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
   const user = await requireUser();
+  const tenant = await resolveAuthorizedTenant(user);
 
-  if (EXECUTIVE_ADMIN_ROLES.includes(user.role)) {
+  if (user.role === "SUPER_ADMIN" && !tenant) {
+    redirect("/super-admin");
+  }
+  if (!tenant) {
+    redirect("/unauthorized?reason=university_inactive");
+  }
+
+  const { universityId } = tenant;
+  const university = await prisma.university.findUniqueOrThrow({ where: { id: universityId } });
+
+  if (UNIVERSITY_ADMIN_ROLES.includes(user.role) || tenant.isSupportAccess) {
     const [
       studentCount,
       facultyCount,
@@ -45,55 +58,49 @@ export default async function DashboardPage() {
       notificationCount,
       recentAudits,
     ] = await Promise.all([
-      prisma.student.count({ where: { status: "ACTIVE" } }),
-      prisma.facultyProfile.count(),
-      prisma.course.count(),
+      prisma.student.count({ where: { universityId, status: "ACTIVE" } }),
+      prisma.facultyProfile.count({ where: { universityId } }),
+      prisma.course.count({ where: { universityId } }),
       prisma.student.findMany({
+        where: { universityId },
         include: {
           user: { select: { name: true } },
           program: { include: { department: true } },
           attendances: { select: { status: true } },
         },
       }),
-      prisma.feeInvoice.findMany(),
-      prisma.department.findMany(),
-      prisma.placementApplication.findMany(),
-      prisma.notificationLog.count(),
-      prisma.auditLog.findMany({ take: 5, orderBy: { createdAt: "desc" } }),
+      prisma.feeInvoice.findMany({ where: { universityId } }),
+      prisma.department.findMany({ where: { universityId } }),
+      prisma.placementApplication.findMany({ where: { drive: { universityId } } }),
+      prisma.notificationLog.count({ where: { universityId } }),
+      prisma.auditLog.findMany({ where: { universityId }, take: 5, orderBy: { createdAt: "desc" } }),
     ]);
 
     const totalBilled = invoices.reduce((s, i) => s + i.totalAmount, 0);
     const totalCollected = invoices.reduce((s, i) => s + i.paidAmount, 0);
     const pendingDues = Math.max(0, totalBilled - totalCollected);
-    const collectionRate = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 100;
+    const collectionRate = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 0;
 
     const shortageStudents = students
       .map((s) => ({ s, stats: calculateAttendanceStats(s.attendances) }))
-      .filter((x) => x.stats.isShortage);
+      .filter((x) => x.stats.total > 0 && x.stats.percentage < university.minAttendancePct);
 
-    // Chart datasets
-    const feeData = [
-      {
-        name: "Sem 3",
-        collected: invoices.filter((i) => i.semesterNumber === 3).reduce((s, i) => s + i.paidAmount, 0),
-        pending: invoices
-          .filter((i) => i.semesterNumber === 3)
-          .reduce((s, i) => s + Math.max(0, i.totalAmount - i.paidAmount), 0),
-      },
-      {
-        name: "Sem 5",
-        collected: invoices.filter((i) => i.semesterNumber === 5).reduce((s, i) => s + i.paidAmount, 0),
-        pending: invoices
-          .filter((i) => i.semesterNumber === 5)
-          .reduce((s, i) => s + Math.max(0, i.totalAmount - i.paidAmount), 0),
-      },
-    ];
+    const semNumbers = Array.from(new Set(invoices.map((i) => i.semesterNumber))).sort((a, b) => a - b);
+    const feeData = semNumbers.map((sem) => ({
+      name: `Sem ${sem}`,
+      collected: invoices.filter((i) => i.semesterNumber === sem).reduce((s, i) => s + i.paidAmount, 0),
+      pending: invoices
+        .filter((i) => i.semesterNumber === sem)
+        .reduce((s, i) => s + Math.max(0, i.totalAmount - i.paidAmount), 0),
+    }));
 
     const deptAttendance = departments.map((d) => {
       const deptStudents = students.filter((st) => st.program.departmentId === d.id);
-      const pcts = deptStudents.map((st) => calculateAttendanceStats(st.attendances).percentage);
-      const avg = pcts.length > 0 ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : 88;
-      const shortage = pcts.filter((p) => p < 75).length;
+      const pcts = deptStudents
+        .filter((st) => st.attendances.length > 0)
+        .map((st) => calculateAttendanceStats(st.attendances).percentage);
+      const avg = pcts.length > 0 ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : 0;
+      const shortage = pcts.filter((p) => p < university.minAttendancePct).length;
       return { department: d.code, attendancePct: avg, shortageCount: shortage };
     });
 
@@ -107,19 +114,34 @@ export default async function DashboardPage() {
 
     const placementFunnel = [
       { stage: "Applied", count: placementApps.length },
-      { stage: "Shortlisted", count: placementApps.filter((a) => ["SHORTLISTED", "INTERVIEW", "OFFERED"].includes(a.status)).length },
-      { stage: "Interview", count: placementApps.filter((a) => ["INTERVIEW", "OFFERED"].includes(a.status)).length },
+      {
+        stage: "Shortlisted",
+        count: placementApps.filter((a) => ["SHORTLISTED", "INTERVIEW", "OFFERED"].includes(a.status)).length,
+      },
+      {
+        stage: "Interview",
+        count: placementApps.filter((a) => ["INTERVIEW", "OFFERED"].includes(a.status)).length,
+      },
       { stage: "Offered", count: placementApps.filter((a) => a.status === "OFFERED").length },
     ];
 
     return (
       <div className="space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">{ROLE_LABELS[user.role]} Console</h1>
-            <p className="text-sm text-muted-foreground">
-              Vanguard University • Institutional Governance, Finance &amp; Academic Health
-            </p>
+          <div className="flex items-center gap-3">
+            {university.logoUrl && (
+              <img
+                src={university.logoUrl}
+                alt={university.name}
+                className="h-12 w-12 rounded-xl border border-border object-cover bg-white p-0.5"
+              />
+            )}
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight">{ROLE_LABELS[user.role]} Console</h1>
+              <p className="text-sm text-muted-foreground">
+                {university.name} ({university.code}) • {university.academicYearLabel}
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button asChild size="sm">
@@ -134,7 +156,7 @@ export default async function DashboardPage() {
             </Button>
             <Button asChild size="sm" variant="outline">
               <Link href="/notifications">
-                <BellRing className="h-4 w-4 mr-1.5" /> Sandbox Logs ({notificationCount})
+                <BellRing className="h-4 w-4 mr-1.5" /> Delivery Logs ({notificationCount})
               </Link>
             </Button>
           </div>
@@ -146,7 +168,9 @@ export default async function DashboardPage() {
               <div>
                 <p className="text-xs font-medium text-muted-foreground">Active Enrollment</p>
                 <p className="text-2xl font-bold font-mono mt-1">{studentCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">{facultyCount} Faculty • {courseCount} Courses</p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {facultyCount} Faculty • {courseCount} Courses
+                </p>
               </div>
               <div className="rounded-xl bg-blue-500/10 p-3 text-blue-600 dark:text-blue-400">
                 <GraduationCap className="h-5 w-5" />
@@ -159,9 +183,7 @@ export default async function DashboardPage() {
               <div>
                 <p className="text-xs font-medium text-muted-foreground">Fee Collection ({collectionRate}%)</p>
                 <p className="text-2xl font-bold font-mono mt-1">{formatCurrency(totalCollected)}</p>
-                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                  Dues: {formatCurrency(pendingDues)}
-                </p>
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">Dues: {formatCurrency(pendingDues)}</p>
               </div>
               <div className="rounded-xl bg-emerald-500/10 p-3 text-emerald-600 dark:text-emerald-400">
                 <TrendingUp className="h-5 w-5" />
@@ -172,9 +194,11 @@ export default async function DashboardPage() {
           <Card>
             <CardContent className="p-5 flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium text-muted-foreground">Detention Risk (&lt;75%)</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  Attendance Shortage (&lt;{university.minAttendancePct}%)
+                </p>
                 <p className="text-2xl font-bold font-mono mt-1">{shortageStudents.length}</p>
-                <p className="text-xs text-muted-foreground mt-1">Automated alerts triggered</p>
+                <p className="text-xs text-muted-foreground mt-1">Students below threshold</p>
               </div>
               <div className="rounded-xl bg-rose-500/10 p-3 text-rose-600 dark:text-rose-400">
                 <AlertTriangle className="h-5 w-5" />
@@ -189,9 +213,7 @@ export default async function DashboardPage() {
                 <p className="text-2xl font-bold font-mono mt-1">
                   {placementApps.filter((a) => a.status === "OFFERED").length}
                 </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {placementApps.length} total drive applications
-                </p>
+                <p className="text-xs text-muted-foreground mt-1">{placementApps.length} total applications</p>
               </div>
               <div className="rounded-xl bg-indigo-500/10 p-3 text-indigo-600 dark:text-indigo-400">
                 <Briefcase className="h-5 w-5" />
@@ -210,18 +232,17 @@ export default async function DashboardPage() {
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Detention Risk Watchlist (&lt;75% Attendance)</CardTitle>
-              <CardDescription>Students requiring medical condonation or Registrar exemption</CardDescription>
+              <CardTitle className="text-base">
+                Attendance Shortage Watchlist (&lt;{university.minAttendancePct}%)
+              </CardTitle>
+              <CardDescription>Computed strictly from recorded lecture attendance</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2.5">
               {shortageStudents.length === 0 ? (
-                <p className="text-sm text-muted-foreground">All students meet the 75% threshold.</p>
+                <p className="text-sm text-muted-foreground">No attendance shortages recorded.</p>
               ) : (
                 shortageStudents.map(({ s, stats }) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between rounded-lg border border-border p-3 text-sm"
-                  >
+                  <div key={s.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-sm">
                     <div>
                       <Link href={`/students/${s.id}`} className="font-semibold hover:underline">
                         {s.user.name}
@@ -241,21 +262,25 @@ export default async function DashboardPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Immutable Audit Trail (Latest)</CardTitle>
-              <CardDescription>Tamper-logged institutional state mutations</CardDescription>
+              <CardTitle className="text-base">University Audit Trail (Latest)</CardTitle>
+              <CardDescription>Immutable security &amp; academic mutation logs</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2.5">
-              {recentAudits.map((a) => (
-                <div key={a.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-xs">
-                  <div>
-                    <span className="font-mono font-semibold text-primary">{a.action}</span>
-                    <p className="text-muted-foreground mt-0.5">
-                      {a.actorEmail} • {a.entityType}
-                    </p>
+              {recentAudits.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No audit events recorded yet.</p>
+              ) : (
+                recentAudits.map((a) => (
+                  <div key={a.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-xs">
+                    <div>
+                      <span className="font-mono font-semibold text-primary">{a.action}</span>
+                      <p className="text-muted-foreground mt-0.5">
+                        {a.actorEmail} • {a.entityType}
+                      </p>
+                    </div>
+                    <span className="font-mono text-muted-foreground">{formatDate(a.createdAt)}</span>
                   </div>
-                  <span className="font-mono text-muted-foreground">{formatDate(a.createdAt)}</span>
-                </div>
-              ))}
+                ))
+              )}
             </CardContent>
           </Card>
         </div>
@@ -265,7 +290,10 @@ export default async function DashboardPage() {
 
   if (user.role === "FACULTY" || user.role === "DEPARTMENT_HEAD") {
     const offerings = await prisma.courseOffering.findMany({
-      where: user.facultyId ? { facultyId: user.facultyId } : {},
+      where: {
+        universityId,
+        ...(user.facultyId ? { facultyId: user.facultyId } : {}),
+      },
       include: {
         course: true,
         section: { include: { _count: { select: { students: true } } } },
@@ -274,7 +302,7 @@ export default async function DashboardPage() {
       },
     });
     const pendingLeaves = await prisma.facultyLeaveRequest.findMany({
-      where: user.facultyId ? { facultyId: user.facultyId } : {},
+      where: user.facultyId ? { facultyId: user.facultyId } : { faculty: { universityId } },
       orderBy: { createdAt: "desc" },
     });
 
@@ -282,50 +310,61 @@ export default async function DashboardPage() {
       <div className="space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">HOD & Faculty Workbench</h1>
+            <h1 className="text-2xl font-bold tracking-tight">HOD &amp; Faculty Workbench</h1>
             <p className="text-sm text-muted-foreground">
-              Manage assigned L-T-P courses, lecture attendance, LMS grading, and end-sem marks
+              {university.shortName} • Manage assigned classes, attendance, assignments &amp; marks
             </p>
           </div>
           <div className="flex gap-2">
             <Button asChild size="sm">
               <Link href="/attendance">
-                <ClipboardCheck className="h-4 w-4 mr-1.5" /> Mark Lecture Attendance
+                <ClipboardCheck className="h-4 w-4 mr-1.5" /> Mark Attendance
               </Link>
             </Button>
             <Button asChild size="sm" variant="outline">
               <Link href="/exams">
-                <Award className="h-4 w-4 mr-1.5" /> Enter Gradebook Marks
+                <Award className="h-4 w-4 mr-1.5" /> Enter Marks
               </Link>
             </Button>
           </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {offerings.map((off) => (
-            <Card key={off.id}>
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <Badge variant="info" className="font-mono">{off.course.code}</Badge>
-                  <span className="text-xs font-mono text-muted-foreground">
-                    L-T-P {off.course.lectureHours}-{off.course.tutorialHours}-{off.course.practicalHours} ({off.course.credits} Cr)
-                  </span>
-                </div>
-                <CardTitle className="text-base mt-2">{off.course.title}</CardTitle>
-                <CardDescription>
-                  Section {off.section.name} • {off.section._count.students} Enrolled Students
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex gap-2 pt-2">
-                <Button asChild size="sm" variant="outline" className="flex-1">
-                  <Link href="/attendance">Attendance</Link>
-                </Button>
-                <Button asChild size="sm" variant="outline" className="flex-1">
-                  <Link href="/lms">LMS ({off.assignments.length})</Link>
-                </Button>
+          {offerings.length === 0 ? (
+            <Card className="sm:col-span-2 lg:col-span-3">
+              <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                No course offerings assigned yet. Ask University Admin or HOD to assign courses in Academics.
               </CardContent>
             </Card>
-          ))}
+          ) : (
+            offerings.map((off) => (
+              <Card key={off.id}>
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <Badge variant="info" className="font-mono">
+                      {off.course.code}
+                    </Badge>
+                    <span className="text-xs font-mono text-muted-foreground">
+                      L-T-P {off.course.lectureHours}-{off.course.tutorialHours}-{off.course.practicalHours} (
+                      {off.course.credits} Cr)
+                    </span>
+                  </div>
+                  <CardTitle className="text-base mt-2">{off.course.title}</CardTitle>
+                  <CardDescription>
+                    Section {off.section.name} • {off.section._count.students} Students
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex gap-2 pt-2">
+                  <Button asChild size="sm" variant="outline" className="flex-1">
+                    <Link href="/attendance">Attendance</Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline" className="flex-1">
+                    <Link href="/lms">LMS ({off.assignments.length})</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+            ))
+          )}
         </div>
 
         <Card>
@@ -334,12 +373,14 @@ export default async function DashboardPage() {
           </CardHeader>
           <CardContent>
             {pendingLeaves.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No leave requests submitted. Manage leaves in Academics.</p>
+              <p className="text-sm text-muted-foreground">No leave requests submitted.</p>
             ) : (
               <div className="space-y-2">
                 {pendingLeaves.map((l) => (
                   <div key={l.id} className="flex justify-between items-center border rounded-lg p-3 text-sm">
-                    <span>{l.leaveType} • {l.reason}</span>
+                    <span>
+                      {l.leaveType} • {l.reason}
+                    </span>
                     <Badge>{l.status}</Badge>
                   </div>
                 ))}
@@ -354,11 +395,16 @@ export default async function DashboardPage() {
   if (user.role === "FINANCE_OFFICER") {
     const [invoices, payments, scholarships] = await Promise.all([
       prisma.feeInvoice.findMany({
+        where: { universityId },
         include: { student: { include: { user: { select: { name: true } } } } },
         orderBy: { createdAt: "desc" },
       }),
-      prisma.paymentOrder.findMany({ where: { status: "CAPTURED" }, orderBy: { paidAt: "desc" }, take: 5 }),
-      prisma.scholarship.count({ where: { isActive: true } }),
+      prisma.paymentOrder.findMany({
+        where: { universityId, status: "CAPTURED" },
+        orderBy: { paidAt: "desc" },
+        take: 8,
+      }),
+      prisma.scholarship.count({ where: { universityId, isActive: true } }),
     ]);
 
     const totalCollected = invoices.reduce((s, i) => s + i.paidAmount, 0);
@@ -369,10 +415,8 @@ export default async function DashboardPage() {
       <div className="space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Accounts & Finance Treasury</h1>
-            <p className="text-sm text-muted-foreground">
-              Semester fee demands, Razorpay reconciliation, offline DD/NEFT verification & GST ledgers
-            </p>
+            <h1 className="text-2xl font-bold tracking-tight">Accounts &amp; Finance Treasury</h1>
+            <p className="text-sm text-muted-foreground">{university.shortName} • Fee demands, verification &amp; ledgers</p>
           </div>
           <Button asChild size="sm">
             <Link href="/fees">
@@ -389,9 +433,7 @@ export default async function DashboardPage() {
         </div>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Recent Captured Transactions</CardTitle>
-          </CardHeader>
+          <CardHeader><CardTitle className="text-base">Recent Verified Transactions</CardTitle></CardHeader>
           <CardContent className="space-y-2.5">
             {payments.map((p) => (
               <div key={p.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-sm">
@@ -413,12 +455,45 @@ export default async function DashboardPage() {
     );
   }
 
+  if (user.role === "ADMISSION_OFFICER" || user.role === "RECEPTIONIST" || user.role === "HR_MANAGER") {
+    const [pendingApps, totalStudents, openTickets, staffCount] = await Promise.all([
+      prisma.admissionApplication.count({ where: { universityId, status: "SUBMITTED" } }),
+      prisma.student.count({ where: { universityId, status: "ACTIVE" } }),
+      prisma.helpdeskTicket.count({ where: { universityId, status: "OPEN" } }),
+      prisma.staffProfile.count({ where: { universityId } }),
+    ]);
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">{ROLE_LABELS[user.role]} Console</h1>
+            <p className="text-sm text-muted-foreground">{university.name} ({university.code})</p>
+          </div>
+          <div className="flex gap-2">
+            {user.role === "HR_MANAGER" ? (
+              <Button asChild size="sm"><Link href="/staff"><UserCheck className="h-4 w-4 mr-1.5" /> Manage Staff &amp; Payroll</Link></Button>
+            ) : (
+              <Button asChild size="sm"><Link href="/admissions"><UserPlus className="h-4 w-4 mr-1.5" /> Open Admissions</Link></Button>
+            )}
+          </div>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-4">
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Pending Applications</p><p className="text-2xl font-bold font-mono mt-1">{pendingApps}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Active Students</p><p className="text-2xl font-bold font-mono mt-1">{totalStudents}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Open Helpdesk</p><p className="text-2xl font-bold font-mono mt-1">{openTickets}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Staff Profiles</p><p className="text-2xl font-bold font-mono mt-1">{staffCount}</p></CardContent></Card>
+        </div>
+      </div>
+    );
+  }
+
   if (user.role === "PLACEMENT_OFFICER") {
     const [drives, apps, hostelRooms, overdueLoans] = await Promise.all([
-      prisma.placementDrive.findMany({ include: { _count: { select: { applications: true } } } }),
-      prisma.placementApplication.findMany(),
-      prisma.hostelRoom.findMany(),
-      prisma.bookLoan.count({ where: { status: "OVERDUE" } }),
+      prisma.placementDrive.findMany({ where: { universityId }, include: { _count: { select: { applications: true } } } }),
+      prisma.placementApplication.findMany({ where: { drive: { universityId } } }),
+      prisma.hostelRoom.findMany({ where: { block: { universityId } } }),
+      prisma.bookLoan.count({ where: { book: { universityId }, status: "OVERDUE" } }),
     ]);
 
     const totalBeds = hostelRooms.reduce((s, r) => s + r.capacity, 0);
@@ -428,41 +503,19 @@ export default async function DashboardPage() {
       <div className="space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Placement & Campus Operations</h1>
-            <p className="text-sm text-muted-foreground">
-              Corporate recruitment drives, hostel bed occupancy & library circulation
-            </p>
+            <h1 className="text-2xl font-bold tracking-tight">Placement &amp; Campus Operations</h1>
+            <p className="text-sm text-muted-foreground">{university.shortName} • Recruitment drives &amp; alumni network</p>
           </div>
           <div className="flex gap-2">
             <Button asChild size="sm"><Link href="/placements"><Briefcase className="h-4 w-4 mr-1.5" /> Manage Drives</Link></Button>
-            <Button asChild size="sm" variant="outline"><Link href="/campus"><Building2 className="h-4 w-4 mr-1.5" /> Hostel & Transport</Link></Button>
+            <Button asChild size="sm" variant="outline"><Link href="/alumni"><Award className="h-4 w-4 mr-1.5" /> Alumni</Link></Button>
           </div>
         </div>
-
         <div className="grid gap-4 sm:grid-cols-4">
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Open Drives</p><p className="text-2xl font-bold font-mono mt-1">{drives.length}</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Drive Applications</p><p className="text-2xl font-bold font-mono mt-1">{apps.length}</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Hostel Occupancy</p><p className="text-2xl font-bold font-mono mt-1">{occupiedBeds} / {totalBeds}</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Overdue Library Books</p><p className="text-2xl font-bold font-mono text-rose-600 mt-1">{overdueLoans}</p></CardContent></Card>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-3">
-          {drives.map((d) => (
-            <Card key={d.id}>
-              <CardHeader>
-                <div className="flex justify-between items-center">
-                  <CardTitle className="text-base">{d.companyName}</CardTitle>
-                  <Badge variant="success" className="font-mono">{d.packageLpa} LPA</Badge>
-                </div>
-                <CardDescription>{d.roleTitle}</CardDescription>
-              </CardHeader>
-              <CardContent className="text-xs space-y-1 text-muted-foreground">
-                <p>Eligibility: CGPA &ge; {d.minCgpa} • Max Backlogs: {d.maxBacklogs}</p>
-                <p>Branches: {d.allowedBranches.join(", ")}</p>
-                <p className="font-semibold text-foreground pt-1">{d._count.applications} Applicants</p>
-              </CardContent>
-            </Card>
-          ))}
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Applications</p><p className="text-2xl font-bold font-mono mt-1">{apps.length}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Hostel Occupancy</p><p className="text-2xl font-bold font-mono mt-1">{occupiedBeds}/{totalBeds}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Overdue Books</p><p className="text-2xl font-bold font-mono text-rose-600 mt-1">{overdueLoans}</p></CardContent></Card>
         </div>
       </div>
     );
@@ -470,17 +523,17 @@ export default async function DashboardPage() {
 
   if (user.role === "EXAM_CONTROLLER") {
     const [schedules, revals, lockedTickets, transcripts] = await Promise.all([
-      prisma.examSchedule.count(),
-      prisma.revaluationRequest.count({ where: { status: "PENDING" } }),
-      prisma.hallTicket.count({ where: { isEligible: false } }),
-      prisma.transcript.count(),
+      prisma.examSchedule.count({ where: { universityId } }),
+      prisma.revaluationRequest.count({ where: { examMark: { universityId }, status: "PENDING" } }),
+      prisma.hallTicket.count({ where: { universityId, isEligible: false } }),
+      prisma.transcript.count({ where: { universityId } }),
     ]);
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Examination Controller Workbench</h1>
-            <p className="text-sm text-muted-foreground">Verify faculty marks, resolve revaluations, manage admit cards &amp; QR transcripts</p>
+            <p className="text-sm text-muted-foreground">{university.shortName} • Marks verification, hall tickets &amp; transcripts</p>
           </div>
           <Button asChild size="sm"><Link href="/exams"><Award className="h-4 w-4 mr-1.5" /> Open Exam Cell</Link></Button>
         </div>
@@ -488,7 +541,7 @@ export default async function DashboardPage() {
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Scheduled Exams</p><p className="text-2xl font-bold font-mono mt-1">{schedules}</p></CardContent></Card>
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Locked Hall Tickets</p><p className="text-2xl font-bold font-mono text-rose-600 mt-1">{lockedTickets}</p></CardContent></Card>
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Pending Revaluations</p><p className="text-2xl font-bold font-mono text-amber-600 mt-1">{revals}</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Issued QR Transcripts</p><p className="text-2xl font-bold font-mono text-emerald-600 mt-1">{transcripts}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Issued Transcripts</p><p className="text-2xl font-bold font-mono text-emerald-600 mt-1">{transcripts}</p></CardContent></Card>
         </div>
       </div>
     );
@@ -496,17 +549,17 @@ export default async function DashboardPage() {
 
   if (user.role === "LIBRARIAN") {
     const [bookCount, activeLoans, overdueLoans, renewReqs] = await Promise.all([
-      prisma.libraryBook.count(),
-      prisma.bookLoan.count({ where: { status: "ISSUED" } }),
-      prisma.bookLoan.count({ where: { status: "OVERDUE" } }),
-      prisma.bookLoan.count({ where: { renewalRequested: true } }),
+      prisma.libraryBook.count({ where: { universityId } }),
+      prisma.bookLoan.count({ where: { book: { universityId }, status: "ISSUED" } }),
+      prisma.bookLoan.count({ where: { book: { universityId }, status: "OVERDUE" } }),
+      prisma.bookLoan.count({ where: { book: { universityId }, renewalRequested: true } }),
     ]);
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Chief Librarian Dashboard</h1>
-            <p className="text-sm text-muted-foreground">Manage ISBN catalog, issue/return circulation, renewals &amp; overdue fines</p>
+            <h1 className="text-2xl font-bold tracking-tight">Librarian Dashboard</h1>
+            <p className="text-sm text-muted-foreground">{university.shortName} • Catalog &amp; circulation</p>
           </div>
           <Button asChild size="sm"><Link href="/library"><Library className="h-4 w-4 mr-1.5" /> Open Library Catalog</Link></Button>
         </div>
@@ -522,12 +575,12 @@ export default async function DashboardPage() {
 
   if (user.role === "HOSTEL_WARDEN" || user.role === "TRANSPORT_MANAGER") {
     const [rooms, allotments, visitors, routes, subs, maintenances] = await Promise.all([
-      prisma.hostelRoom.findMany(),
-      prisma.hostelAllotment.count({ where: { isActive: true } }),
-      prisma.hostelVisitor.count(),
-      prisma.transportRoute.count(),
-      prisma.transportSubscription.count({ where: { isActive: true } }),
-      prisma.vehicleMaintenance.count(),
+      prisma.hostelRoom.findMany({ where: { block: { universityId } } }),
+      prisma.hostelAllotment.count({ where: { student: { universityId }, isActive: true } }),
+      prisma.hostelVisitor.count({ where: { block: { universityId } } }),
+      prisma.transportRoute.count({ where: { universityId } }),
+      prisma.transportSubscription.count({ where: { student: { universityId }, isActive: true } }),
+      prisma.vehicleMaintenance.count({ where: { route: { universityId } } }),
     ]);
     const totalBeds = rooms.reduce((s, r) => s + r.capacity, 0);
     return (
@@ -535,15 +588,15 @@ export default async function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">{ROLE_LABELS[user.role]} Dashboard</h1>
-            <p className="text-sm text-muted-foreground">Manage hostel occupancy, visitor logs, bus routes &amp; fleet maintenance</p>
+            <p className="text-sm text-muted-foreground">{university.shortName} • Hostel &amp; fleet management</p>
           </div>
           <Button asChild size="sm"><Link href="/campus"><Building2 className="h-4 w-4 mr-1.5" /> Open Campus Ops</Link></Button>
         </div>
         <div className="grid gap-4 sm:grid-cols-4">
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Hostel Occupancy</p><p className="text-2xl font-bold font-mono mt-1"><BedDouble className="inline h-5 w-5 mr-1 text-primary" />{allotments}/{totalBeds}</p></CardContent></Card>
           <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Visitor Entries</p><p className="text-2xl font-bold font-mono mt-1">{visitors}</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Active Bus Routes</p><p className="text-2xl font-bold font-mono mt-1"><Bus className="inline h-5 w-5 mr-1 text-primary" />{routes} ({subs} pass)</p></CardContent></Card>
-          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Service Logs</p><p className="text-2xl font-bold font-mono mt-1">{maintenances}</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Bus Routes</p><p className="text-2xl font-bold font-mono mt-1"><Bus className="inline h-5 w-5 mr-1 text-primary" />{routes} ({subs})</p></CardContent></Card>
+          <Card><CardContent className="p-5"><p className="text-xs text-muted-foreground">Maintenance Logs</p><p className="text-2xl font-bold font-mono mt-1">{maintenances}</p></CardContent></Card>
         </div>
       </div>
     );
@@ -551,10 +604,11 @@ export default async function DashboardPage() {
 
   if (user.role === "PARENT") {
     const parent = user.parentId
-      ? await prisma.parentProfile.findUnique({
-          where: { id: user.parentId },
+      ? await prisma.parentProfile.findFirst({
+          where: { id: user.parentId, universityId },
           include: {
             children: {
+              where: { universityId },
               include: {
                 user: { select: { name: true } },
                 program: { select: { code: true } },
@@ -571,9 +625,9 @@ export default async function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Parent &amp; Guardian Dashboard</h1>
-            <p className="text-sm text-muted-foreground">Monitor linked children&apos;s attendance, grades, fees &amp; faculty communications</p>
+            <p className="text-sm text-muted-foreground">{university.name} • Linked children academic overview</p>
           </div>
-          <Button asChild size="sm"><Link href="/parent"><Users className="h-4 w-4 mr-1.5" /> Open Full Parent Portal</Link></Button>
+          <Button asChild size="sm"><Link href="/parent"><Users className="h-4 w-4 mr-1.5" /> Open Parent Portal</Link></Button>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           {(parent?.children ?? []).map((c) => {
@@ -601,14 +655,14 @@ export default async function DashboardPage() {
     );
   }
 
-  // STUDENT PORTAL
+  // STUDENT DASHBOARD
   const student = user.studentId
-    ? await prisma.student.findUnique({
-        where: { id: user.studentId },
+    ? await prisma.student.findFirst({
+        where: { id: user.studentId, universityId },
         include: {
-          user: { select: { name: true, email: true } },
-          program: true,
+          program: { include: { department: true } },
           section: true,
+          user: { select: { name: true, email: true } },
           attendances: { select: { status: true } },
           feeInvoices: true,
           hallTickets: { orderBy: { issuedAt: "desc" }, take: 1 },
@@ -619,6 +673,7 @@ export default async function DashboardPage() {
     : null;
 
   const notices = await prisma.announcement.findMany({
+    where: { OR: [{ universityId }, { universityId: null }] },
     orderBy: [{ isPinned: "desc" }, { createdAt: "desc" }],
     take: 3,
   });
@@ -628,17 +683,14 @@ export default async function DashboardPage() {
       <Card>
         <CardHeader>
           <CardTitle>Student Profile Pending</CardTitle>
-          <CardDescription>Contact Registrar to complete student onboarding.</CardDescription>
+          <CardDescription>Contact your University Admissions Office to complete profile linking.</CardDescription>
         </CardHeader>
       </Card>
     );
   }
 
   const attStats = calculateAttendanceStats(student.attendances);
-  const totalDue = student.feeInvoices.reduce(
-    (s, i) => s + Math.max(0, i.totalAmount - i.paidAmount),
-    0
-  );
+  const totalDue = student.feeInvoices.reduce((s, i) => s + Math.max(0, i.totalAmount - i.paidAmount), 0);
   const hallTicket = student.hallTickets[0];
 
   return (
@@ -647,28 +699,42 @@ export default async function DashboardPage() {
         <div className="flex items-center gap-2.5 text-xs">
           <Eye className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           <span>
-            <strong>Student & Parent Read-Only Portal:</strong> Guardian{" "}
+            <strong>{university.shortName}:</strong> Guardian{" "}
             <span className="font-semibold">{student.guardianName}</span> ({student.guardianRelation}) • Parent Access Code:{" "}
             <span className="font-mono font-semibold">{student.parentAccessCode}</span>
           </span>
         </div>
         <Button asChild size="sm" variant="outline">
-          <Link href={`/students/${student.id}`}>View Digital QR ID Card</Link>
+          <Link href={`/students/${student.id}`}>Digital ID &amp; Photo</Link>
         </Button>
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Welcome, {student.user.name}</h1>
-          <p className="text-sm font-mono text-muted-foreground">
-            {student.enrollmentNo} • {student.program.name} • Sem {student.currentSemester} Sec {student.section.name}
-          </p>
+        <div className="flex items-center gap-3.5">
+          {student.photoUrl ? (
+            <img
+              src={student.photoUrl}
+              alt={student.user.name}
+              className="h-14 w-14 rounded-2xl border border-border object-cover shadow-xs"
+            />
+          ) : (
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary font-bold">
+              {student.user.name.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Welcome, {student.user.name}</h1>
+            <p className="text-sm font-mono text-muted-foreground">
+              {student.enrollmentNo} • {student.program.name} ({student.program.department.code}) • Sem{" "}
+              {student.currentSemester} Sec {student.section.name}
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {totalDue > 0 && (
             <Button asChild size="sm">
               <Link href="/fees">
-                <CreditCard className="h-4 w-4 mr-1.5" /> Pay Fee Dues ({formatCurrency(totalDue)})
+                <CreditCard className="h-4 w-4 mr-1.5" /> Pay Dues ({formatCurrency(totalDue)})
               </Link>
             </Button>
           )}
@@ -692,9 +758,9 @@ export default async function DashboardPage() {
         <Card>
           <CardContent className="p-5">
             <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">Attendance Tracker (75%)</p>
-              <Badge variant={attStats.isShortage ? "destructive" : "success"}>
-                {attStats.isShortage ? "DETENTION RISK" : "ELIGIBLE"}
+              <p className="text-xs text-muted-foreground">Attendance ({university.minAttendancePct}%)</p>
+              <Badge variant={attStats.percentage < university.minAttendancePct && attStats.total > 0 ? "destructive" : "success"}>
+                {attStats.percentage < university.minAttendancePct && attStats.total > 0 ? "SHORTAGE" : "ELIGIBLE"}
               </Badge>
             </div>
             <p className="text-2xl font-bold font-mono mt-1">{attStats.percentage}%</p>
@@ -707,7 +773,7 @@ export default async function DashboardPage() {
             <p className="text-xs text-muted-foreground">Pending Fee Balance</p>
             <p className="text-2xl font-bold font-mono mt-1">{formatCurrency(totalDue)}</p>
             <p className="text-xs text-muted-foreground mt-1">
-              {totalDue === 0 ? "All semester dues cleared" : "Online Razorpay checkout ready"}
+              {totalDue === 0 ? "All semester dues cleared" : "Fee payment pending"}
             </p>
           </CardContent>
         </Card>
@@ -716,15 +782,13 @@ export default async function DashboardPage() {
           <CardContent className="p-5">
             <div className="flex items-center justify-between">
               <p className="text-xs text-muted-foreground">Exam Hall Ticket</p>
-              <Badge variant={hallTicket?.isEligible ? "success" : "destructive"}>
-                {hallTicket?.isEligible ? "UNLOCKED" : "LOCKED"}
+              <Badge variant={hallTicket?.isEligible ? "success" : "secondary"}>
+                {hallTicket ? (hallTicket.isEligible ? "UNLOCKED" : "LOCKED") : "NOT ISSUED"}
               </Badge>
             </div>
-            <p className="text-sm font-mono font-semibold mt-2 truncate">
-              {hallTicket?.ticketNumber ?? "Pending"}
-            </p>
+            <p className="text-sm font-mono font-semibold mt-2 truncate">{hallTicket?.ticketNumber ?? "Pending"}</p>
             <p className="text-xs text-muted-foreground mt-1 truncate">
-              {hallTicket?.blockReason ?? "Ready for PDF download"}
+              {hallTicket?.blockReason ?? "Issued by Exam Cell"}
             </p>
           </CardContent>
         </Card>
@@ -734,21 +798,23 @@ export default async function DashboardPage() {
         <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <Megaphone className="h-4 w-4 text-primary" /> Institutional Circulars
+              <Megaphone className="h-4 w-4 text-primary" /> University Circulars
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            {notices.map((n) => (
-              <div key={n.id} className="rounded-lg border border-border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-semibold text-sm">{n.title}</p>
-                  <Badge variant={n.priority === "URGENT" ? "destructive" : "secondary"}>
-                    {n.priority}
-                  </Badge>
+            {notices.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No announcements posted yet.</p>
+            ) : (
+              notices.map((n) => (
+                <div key={n.id} className="rounded-lg border border-border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-sm">{n.title}</p>
+                    <Badge variant={n.priority === "URGENT" ? "destructive" : "secondary"}>{n.priority}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{n.content}</p>
                 </div>
-                <p className="text-xs text-muted-foreground mt-1">{n.content}</p>
-              </div>
-            ))}
+              ))
+            )}
           </CardContent>
         </Card>
 

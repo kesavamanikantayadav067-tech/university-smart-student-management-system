@@ -27,6 +27,7 @@ export interface OfferingRoster {
     id: string;
     name: string;
     enrollmentNo: string;
+    photoUrl?: string | null;
     attendancePct: number;
     isShortage: boolean;
   }[];
@@ -83,11 +84,11 @@ export function AttendanceClient({
 }) {
   const isStaff = ["SUPER_ADMIN", "COLLEGE_ADMIN", "PRINCIPAL", "DEPARTMENT_HEAD", "FACULTY"].includes(role);
   const [facId, setFacId] = React.useState(facultyList[0]?.id ?? "");
-  const [facDate, setFacDate] = React.useState("2026-12-04");
+  const [facDate, setFacDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [facStatus, setFacStatus] = React.useState<AttendanceStatus>(AttendanceStatus.PRESENT);
   const [corrForm, setCorrForm] = React.useState({
     courseOfferingId: studentSummary[0]?.courseOfferingId ?? "",
-    date: "2026-11-20",
+    date: new Date().toISOString().slice(0, 10),
     requestedStatus: AttendanceStatus.PRESENT as AttendanceStatus,
     reason: "",
   });
@@ -182,7 +183,7 @@ export function AttendanceClient({
               variant="outline"
               onClick={() =>
                 exportRowsToCsv(
-                  "vanguard-attendance.csv",
+                  "university-attendance.csv",
                   ["EnrollmentNo", "Student", "AttendancePct", "Risk"],
                   selectedOffering.students.map((s) => [s.enrollmentNo, s.name, s.attendancePct, s.isShortage ? "RISK" : "OK"])
                 )
@@ -258,7 +259,23 @@ export function AttendanceClient({
                     {selectedOffering.students.map((st) => (
                       <tr key={st.id}>
                         <td className="px-4 py-3 font-mono text-xs font-semibold">{st.enrollmentNo}</td>
-                        <td className="px-4 py-3 font-medium">{st.name}</td>
+                        <td className="px-4 py-3 font-medium">
+                          <div className="flex items-center gap-2.5">
+                            {st.photoUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={st.photoUrl}
+                                alt={st.name}
+                                className="h-7 w-7 rounded-full object-cover border border-border shrink-0"
+                              />
+                            ) : (
+                              <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary shrink-0">
+                                {st.name.slice(0, 2).toUpperCase()}
+                              </span>
+                            )}
+                            <span>{st.name}</span>
+                          </div>
+                        </td>
                         <td className="px-4 py-3">
                           <Badge variant={st.isShortage ? "destructive" : "success"} className="font-mono text-xs">
                             {st.attendancePct}% {st.isShortage ? "• RISK" : ""}

@@ -44,7 +44,7 @@ function ResetPasswordInner() {
           <CardTitle className="flex items-center gap-2 text-xl">
             <LockKeyhole className="h-5 w-5 text-primary" /> Reset Password
           </CardTitle>
-          <CardDescription>Enter your verification token and new password</CardDescription>
+          <CardDescription>Enter your verification token and new strong password</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleSubmit} className="space-y-3">
@@ -53,8 +53,8 @@ function ResetPasswordInner() {
               <Input required className="font-mono" value={token} onChange={(e) => setToken(e.target.value)} />
             </div>
             <div>
-              <Label>New Password (min 6 chars)</Label>
-              <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} />
+              <Label>New Password (8+ chars, upper, lower, number, symbol)</Label>
+              <Input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
             <Button type="submit" className="w-full" disabled={loading}>
               <CheckCircle2 className="h-4 w-4 mr-1.5" />

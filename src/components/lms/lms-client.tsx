@@ -97,7 +97,7 @@ export function LmsClient({ data, isStaff }: { data: LmsData; isStaff: boolean }
     title: "",
     moduleName: "Unit 4",
     materialType: MaterialType.SLIDES as MaterialType,
-    resourceUrl: "https://docs.vanguard.edu.in/lecture-slides.pdf",
+    resourceUrl: "",
     description: "",
   });
 
@@ -169,7 +169,7 @@ export function LmsClient({ data, isStaff }: { data: LmsData; isStaff: boolean }
                     </div>
                   </div>
                   <div><Label>Title</Label><Input required value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} /></div>
-                  <div><Label>Resource URL (or upload below)</Label><Input type="url" required value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} /></div>
+                  <div><Label>Resource URL (or upload below)</Label><Input type="url" required placeholder="https://... or upload a file below" value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} /></div>
                   <label className="inline-flex items-center gap-1.5 text-xs text-primary cursor-pointer hover:underline">
                     <Upload className="h-3.5 w-3.5" /> Upload PDF/Slide File
                     <input

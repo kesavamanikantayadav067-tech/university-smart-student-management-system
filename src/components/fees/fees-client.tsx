@@ -45,6 +45,12 @@ export interface PaymentRow {
   signatureVerified: boolean;
 }
 
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => { open: () => void };
+  }
+}
+
 export function FeesClient({
   role,
   invoices,
@@ -55,33 +61,36 @@ export function FeesClient({
   payments: PaymentRow[];
 }) {
   const router = useRouter();
-  const isFinance = role === "SUPER_ADMIN" || role === "FINANCE_OFFICER";
+  const isFinance = ["COLLEGE_ADMIN", "PRINCIPAL", "FINANCE_OFFICER"].includes(role);
 
-  // Online Razorpay Checkout Modal State
   const [checkoutInvoice, setCheckoutInvoice] = React.useState<InvoiceRow | null>(null);
   const [payAmount, setPayAmount] = React.useState(0);
   const [payMethod, setPayMethod] = React.useState<"UPI" | "CARD" | "NETBANKING">("UPI");
   const [orderState, setOrderState] = React.useState<{
     gatewayOrderId: string;
     amountInPaise: number;
-    sandboxPaymentId: string | null;
-    sandboxSignature: string | null;
+    publicKey: string;
+    studentName: string;
+    studentEmail: string;
   } | null>(null);
+  const [gatewayPaymentId, setGatewayPaymentId] = React.useState("");
+  const [gatewaySignature, setGatewaySignature] = React.useState("");
   const [processing, setProcessing] = React.useState(false);
 
-  // Offline / Waiver Modal State
   const [offlineInvoice, setOfflineInvoice] = React.useState<InvoiceRow | null>(null);
   const [offlineMethod, setOfflineMethod] = React.useState<"NEFT" | "DD" | "CASH">("NEFT");
-  const [offlineRef, setOfflineRef] = React.useState("UTR-2026-998811");
+  const [offlineRef, setOfflineRef] = React.useState("");
   const [waiverInvoice, setWaiverInvoice] = React.useState<InvoiceRow | null>(null);
-  const [waiverAmt, setWaiverAmt] = React.useState(5000);
-  const [waiverReason, setWaiverReason] = React.useState("Merit / Hardship Concession");
+  const [waiverAmt, setWaiverAmt] = React.useState(0);
+  const [waiverReason, setWaiverReason] = React.useState("");
 
   const startOnlineCheckout = async (inv: InvoiceRow) => {
     const balance = Math.max(0, inv.totalAmount - inv.paidAmount);
     setCheckoutInvoice(inv);
     setPayAmount(balance);
     setOrderState(null);
+    setGatewayPaymentId("");
+    setGatewaySignature("");
   };
 
   const createGatewayOrder = async () => {
@@ -103,27 +112,49 @@ export function FeesClient({
       setOrderState({
         gatewayOrderId: data.gatewayOrderId,
         amountInPaise: data.amountInPaise,
-        sandboxPaymentId: data.sandboxPaymentId,
-        sandboxSignature: data.sandboxSignature,
+        publicKey: data.publicKey,
+        studentName: data.student.name,
+        studentEmail: data.student.email,
       });
+
+      if (typeof window !== "undefined" && window.Razorpay && data.publicKey) {
+        const rzp = new window.Razorpay({
+          key: data.publicKey,
+          amount: data.amountInPaise,
+          currency: data.currency,
+          order_id: data.gatewayOrderId,
+          prefill: { name: data.student.name, email: data.student.email },
+          handler: async (response: {
+            razorpay_payment_id: string;
+            razorpay_order_id: string;
+            razorpay_signature: string;
+          }) => {
+            await submitVerification(
+              response.razorpay_order_id,
+              response.razorpay_payment_id,
+              response.razorpay_signature
+            );
+          },
+        });
+        rzp.open();
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to initialize Razorpay order");
+      toast.error(err instanceof Error ? err.message : "Payment gateway unavailable");
     } finally {
       setProcessing(false);
     }
   };
 
-  const completeAndVerifyPayment = async () => {
-    if (!orderState) return;
+  const submitVerification = async (orderId: string, paymentId: string, signature: string) => {
     setProcessing(true);
     try {
       const res = await fetch("/api/payments/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          gatewayOrderId: orderState.gatewayOrderId,
-          gatewayPaymentId: orderState.sandboxPaymentId || `pay_${Date.now()}`,
-          signature: orderState.sandboxSignature || "",
+          gatewayOrderId: orderId,
+          gatewayPaymentId: paymentId,
+          signature,
           method: payMethod,
         }),
       });
@@ -142,8 +173,8 @@ export function FeesClient({
 
   const exportLedgerCsv = () => {
     exportRowsToCsv(
-      "vanguard-gst-fee-ledger.csv",
-      ["InvoiceNo", "EnrollmentNo", "Student", "Semester", "TotalINR", "PaidINR", "BalanceINR", "Status", "GSTNote"],
+      "university-fee-ledger.csv",
+      ["InvoiceNo", "EnrollmentNo", "Student", "Semester", "TotalINR", "PaidINR", "BalanceINR", "Status"],
       invoices.map((i) => [
         i.invoiceNumber,
         i.enrollmentNo,
@@ -153,7 +184,6 @@ export function FeesClient({
         i.paidAmount,
         Math.max(0, i.totalAmount - i.paidAmount),
         i.status,
-        "GST Exempt - Higher Ed SAC 999293",
       ])
     );
   };
@@ -164,7 +194,7 @@ export function FeesClient({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Fee Gateway, Installments &amp; Financial Ledger</h1>
           <p className="text-sm text-muted-foreground">
-            Razorpay/Stripe server-side order creation in paise, HMAC-SHA256 verification &amp; PDF receipts
+            Server-verified online payments, Accounts offline verification (DD/NEFT/Cash) &amp; cryptographic receipts
           </p>
         </div>
         {isFinance && (
@@ -174,14 +204,14 @@ export function FeesClient({
               variant="outline"
               onClick={() =>
                 sendFeeRemindersAction().then((r) =>
-                  toast.success(`Triggered ${r.sent} WhatsApp/Email fee reminder(s)`)
+                  toast.success(`Triggered ${r.sent} due reminder notification(s)`)
                 )
               }
             >
               <Bell className="h-4 w-4 mr-1.5" /> Send Due Reminders
             </Button>
             <Button size="sm" onClick={exportLedgerCsv}>
-              <Download className="h-4 w-4 mr-1.5" /> Export GST Ledger CSV
+              <Download className="h-4 w-4 mr-1.5" /> Export Ledger CSV
             </Button>
           </div>
         )}
@@ -190,7 +220,7 @@ export function FeesClient({
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Semester Fee Invoices</CardTitle>
-          <CardDescription>Full or partial online installments supported via UPI, Card &amp; NetBanking</CardDescription>
+          <CardDescription>Online payments require university merchant credentials; Accounts Officer can record verified DD/NEFT/Cash.</CardDescription>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-sm">
@@ -206,65 +236,79 @@ export function FeesClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {invoices.map((inv) => {
-                const balance = Math.max(0, inv.totalAmount - inv.paidAmount);
-                return (
-                  <tr key={inv.id}>
-                    <td className="px-4 py-3 font-mono font-semibold">{inv.invoiceNumber}</td>
-                    <td className="px-4 py-3">
-                      <span className="font-medium">{inv.studentName}</span>
-                      <span className="block text-xs font-mono text-muted-foreground">{inv.enrollmentNo} • Sem {inv.semesterNumber}</span>
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono">{formatCurrency(inv.totalAmount)}</td>
-                    <td className="px-4 py-3 text-right font-mono text-emerald-600">{formatCurrency(inv.paidAmount)}</td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold">{formatCurrency(balance)}</td>
-                    <td className="px-4 py-3">
-                      <Badge
-                        variant={
-                          inv.status === "PAID"
-                            ? "success"
-                            : inv.status === "OVERDUE"
-                            ? "destructive"
-                            : inv.status === "REFUNDED"
-                            ? "secondary"
-                            : "warning"
-                        }
-                      >
-                        {inv.status}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-1.5">
-                      {balance > 0 && inv.status !== "REFUNDED" && (
-                        <Button size="sm" onClick={() => startOnlineCheckout(inv)}>
-                          <CreditCard className="h-3.5 w-3.5 mr-1" /> Pay Online
-                        </Button>
-                      )}
-                      {isFinance && balance > 0 && (
-                        <>
-                          <Button size="sm" variant="outline" onClick={() => setOfflineInvoice(inv)}>
-                            DD/NEFT
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={() => setWaiverInvoice(inv)}>
-                            Waiver
-                          </Button>
-                        </>
-                      )}
-                      {isFinance && inv.paidAmount > 0 && inv.status !== "REFUNDED" && (
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() =>
-                            issueRefundAction(inv.id, "Semester withdrawal / excess adjustment")
-                              .then(() => { toast.success("Refund recorded"); router.refresh(); })
+              {invoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
+                    No fee invoices generated yet.
+                  </td>
+                </tr>
+              ) : (
+                invoices.map((inv) => {
+                  const balance = Math.max(0, inv.totalAmount - inv.paidAmount);
+                  return (
+                    <tr key={inv.id}>
+                      <td className="px-4 py-3 font-mono font-semibold">{inv.invoiceNumber}</td>
+                      <td className="px-4 py-3">
+                        <span className="font-medium">{inv.studentName}</span>
+                        <span className="block text-xs font-mono text-muted-foreground">
+                          {inv.enrollmentNo} • Sem {inv.semesterNumber}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono">{formatCurrency(inv.totalAmount)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-emerald-600">{formatCurrency(inv.paidAmount)}</td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold">{formatCurrency(balance)}</td>
+                      <td className="px-4 py-3">
+                        <Badge
+                          variant={
+                            inv.status === "PAID"
+                              ? "success"
+                              : inv.status === "OVERDUE"
+                              ? "destructive"
+                              : inv.status === "REFUNDED"
+                              ? "secondary"
+                              : "warning"
                           }
                         >
-                          Refund
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                          {inv.status}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-1.5">
+                        {balance > 0 && inv.status !== "REFUNDED" && (
+                          <Button size="sm" onClick={() => startOnlineCheckout(inv)}>
+                            <CreditCard className="h-3.5 w-3.5 mr-1" /> Pay Online
+                          </Button>
+                        )}
+                        {isFinance && balance > 0 && (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => setOfflineInvoice(inv)}>
+                              DD/NEFT
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => setWaiverInvoice(inv)}>
+                              Waiver
+                            </Button>
+                          </>
+                        )}
+                        {isFinance && inv.paidAmount > 0 && inv.status !== "REFUNDED" && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => {
+                              const reason = window.prompt("Refund audit reason:");
+                              if (!reason) return;
+                              issueRefundAction(inv.id, reason).then(() => {
+                                toast.success("Refund recorded");
+                                router.refresh();
+                              });
+                            }}
+                          >
+                            Refund
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </CardContent>
@@ -273,7 +317,7 @@ export function FeesClient({
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Receipt className="h-4 w-4 text-primary" /> Captured Receipts &amp; Cryptographic Ledger
+            <Receipt className="h-4 w-4 text-primary" /> Verified Receipts &amp; Ledger
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
@@ -292,10 +336,17 @@ export function FeesClient({
               {payments.map((p) => (
                 <tr key={p.id}>
                   <td className="px-4 py-3 font-mono font-semibold text-primary">{p.receiptNumber}</td>
-                  <td className="px-4 py-3">{p.studentName} <span className="text-xs font-mono text-muted-foreground">({p.enrollmentNo})</span></td>
+                  <td className="px-4 py-3">
+                    {p.studentName}{" "}
+                    <span className="text-xs font-mono text-muted-foreground">({p.enrollmentNo})</span>
+                  </td>
                   <td className="px-4 py-3 text-xs font-mono">
                     {p.gatewayProvider} / {p.method}
-                    {p.signatureVerified && <Badge variant="success" className="ml-2 text-[10px]">HMAC OK</Badge>}
+                    {p.signatureVerified && (
+                      <Badge variant="success" className="ml-2 text-[10px]">
+                        VERIFIED
+                      </Badge>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-right font-mono font-semibold">{formatCurrency(p.amountInr)}</td>
                   <td className="px-4 py-3 text-xs">{formatDate(p.paidAt)}</td>
@@ -313,15 +364,15 @@ export function FeesClient({
         </CardContent>
       </Card>
 
-      {/* Razorpay Cryptographic Checkout Modal */}
+      {/* Online Checkout Modal (requires real gateway credentials) */}
       <Dialog open={Boolean(checkoutInvoice)} onOpenChange={(o) => !o && setCheckoutInvoice(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Wallet className="h-5 w-5 text-primary" /> Razorpay University Checkout
+              <Wallet className="h-5 w-5 text-primary" /> University Online Fee Checkout
             </DialogTitle>
             <DialogDescription>
-              Invoice {checkoutInvoice?.invoiceNumber} • Server-side order creation in paise + HMAC-SHA256 verification
+              Invoice {checkoutInvoice?.invoiceNumber} • Verified via live payment gateway HMAC signature
             </DialogDescription>
           </DialogHeader>
           {checkoutInvoice && (
@@ -347,9 +398,8 @@ export function FeesClient({
                           key={m}
                           type="button"
                           onClick={() => setPayMethod(m)}
-                          className={`rounded-lg border p-2.5 text-xs font-semibold cursor-pointer ${
-                            payMethod === m ? "border-primary bg-primary/10 text-primary" : "border-border"
-                          }`}
+                          className={`rounded-lg border p-2.5 text-xs font-semibold cursor-pointer ${payMethod === m ? "border-primary bg-primary/10 text-primary" : "border-border"
+                            }`}
                         >
                           {m}
                         </button>
@@ -357,21 +407,44 @@ export function FeesClient({
                     </div>
                   </div>
                   <Button className="w-full" onClick={createGatewayOrder} disabled={processing || payAmount <= 0}>
-                    {processing ? "Creating Razorpay Order..." : `Proceed to Pay ${formatCurrency(payAmount)}`}
+                    {processing ? "Initializing Gateway Order..." : `Initialize Payment (${formatCurrency(payAmount)})`}
                   </Button>
                 </>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 text-xs space-y-1">
                     <p className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                      <ShieldCheck className="h-4 w-4" /> Gateway Order Initialized
+                      <ShieldCheck className="h-4 w-4" /> Gateway Order Created
                     </p>
                     <p className="font-mono">Order ID: {orderState.gatewayOrderId}</p>
                     <p className="font-mono">Amount (Paise): {orderState.amountInPaise}</p>
-                    <p className="font-mono truncate">HMAC Digest: {orderState.sandboxSignature}</p>
                   </div>
-                  <Button className="w-full" onClick={completeAndVerifyPayment} disabled={processing}>
-                    {processing ? "Verifying Signature..." : `Authorize ${payMethod} Payment & Issue Receipt`}
+                  <div>
+                    <Label>Gateway Payment ID</Label>
+                    <Input
+                      required
+                      value={gatewayPaymentId}
+                      onChange={(e) => setGatewayPaymentId(e.target.value)}
+                      placeholder="pay_..."
+                      className="font-mono"
+                    />
+                  </div>
+                  <div>
+                    <Label>Gateway HMAC Signature</Label>
+                    <Input
+                      required
+                      value={gatewaySignature}
+                      onChange={(e) => setGatewaySignature(e.target.value)}
+                      placeholder="HMAC-SHA256 hex signature"
+                      className="font-mono"
+                    />
+                  </div>
+                  <Button
+                    className="w-full"
+                    disabled={processing || !gatewayPaymentId || !gatewaySignature}
+                    onClick={() => submitVerification(orderState.gatewayOrderId, gatewayPaymentId, gatewaySignature)}
+                  >
+                    {processing ? "Verifying Signature..." : "Verify Gateway Signature & Capture"}
                   </Button>
                 </div>
               )}
@@ -384,24 +457,31 @@ export function FeesClient({
       <Dialog open={Boolean(offlineInvoice)} onOpenChange={(o) => !o && setOfflineInvoice(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Landmark className="h-4 w-4" /> Verify Offline Payment</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <Landmark className="h-4 w-4" /> Verify Offline Payment
+            </DialogTitle>
           </DialogHeader>
           {offlineInvoice && (
             <div className="space-y-3">
               <div>
                 <Label>Mode</Label>
-                <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={offlineMethod} onChange={(e) => setOfflineMethod(e.target.value as "NEFT" | "DD" | "CASH")}>
+                <select
+                  className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  value={offlineMethod}
+                  onChange={(e) => setOfflineMethod(e.target.value as "NEFT" | "DD" | "CASH")}
+                >
                   <option value="NEFT">NEFT / RTGS</option>
                   <option value="DD">Demand Draft (DD)</option>
                   <option value="CASH">Accounts Counter Cash</option>
                 </select>
               </div>
               <div>
-                <Label>UTR / DD Reference Number</Label>
-                <Input value={offlineRef} onChange={(e) => setOfflineRef(e.target.value)} />
+                <Label>UTR / DD / Counter Receipt Reference</Label>
+                <Input required value={offlineRef} onChange={(e) => setOfflineRef(e.target.value)} placeholder="Enter bank UTR or DD reference" />
               </div>
               <Button
                 className="w-full"
+                disabled={!offlineRef.trim()}
                 onClick={() =>
                   recordOfflinePaymentAction({
                     invoiceId: offlineInvoice.id,
@@ -415,7 +495,7 @@ export function FeesClient({
                   })
                 }
               >
-                Verify &amp; Capture Full Balance
+                Verify &amp; Capture Balance
               </Button>
             </div>
           )}
@@ -425,13 +505,22 @@ export function FeesClient({
       {/* Waiver Dialog */}
       <Dialog open={Boolean(waiverInvoice)} onOpenChange={(o) => !o && setWaiverInvoice(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Approve Scholarship / Fee Waiver</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>Approve Scholarship / Fee Waiver</DialogTitle>
+          </DialogHeader>
           {waiverInvoice && (
             <div className="space-y-3">
-              <div><Label>Waiver Amount (INR)</Label><Input type="number" value={waiverAmt} onChange={(e) => setWaiverAmt(Number(e.target.value))} /></div>
-              <div><Label>Audit Justification</Label><Input value={waiverReason} onChange={(e) => setWaiverReason(e.target.value)} /></div>
+              <div>
+                <Label>Waiver Amount (INR)</Label>
+                <Input type="number" min={1} value={waiverAmt} onChange={(e) => setWaiverAmt(Number(e.target.value))} />
+              </div>
+              <div>
+                <Label>Audit Justification</Label>
+                <Input required value={waiverReason} onChange={(e) => setWaiverReason(e.target.value)} placeholder="Reason for concession / waiver" />
+              </div>
               <Button
                 className="w-full"
+                disabled={waiverAmt <= 0 || !waiverReason.trim()}
                 onClick={() =>
                   applyFeeWaiverAction({
                     invoiceId: waiverInvoice.id,

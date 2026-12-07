@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildFeeReceiptPdf } from "@/lib/pdf";
 import { formatDateTime } from "@/lib/utils";
+import { assertTenantOwnership, resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function GET(
   _req: NextRequest,
@@ -12,11 +13,16 @@ export async function GET(
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const { paymentId } = await params;
   const payment = await prisma.paymentOrder.findUnique({
     where: { id: paymentId },
     include: {
+      university: { select: { name: true, logoUrl: true } },
       invoice: true,
       student: {
         include: {
@@ -30,12 +36,15 @@ export async function GET(
   if (!payment || payment.status !== "CAPTURED") {
     return NextResponse.json({ error: "Receipt not found" }, { status: 404 });
   }
+  await assertTenantOwnership(payment.universityId, tenant.universityId, session.user, "Receipt.PDF");
 
   if (session.user.role === "STUDENT" && session.user.studentId !== payment.studentId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const pdfBytes = await buildFeeReceiptPdf({
+    universityName: payment.university.name,
+    universityLogoUrl: payment.university.logoUrl,
     receiptNumber: payment.receiptNumber || payment.gatewayOrderId,
     invoiceNumber: payment.invoice.invoiceNumber,
     studentName: payment.student.user.name,

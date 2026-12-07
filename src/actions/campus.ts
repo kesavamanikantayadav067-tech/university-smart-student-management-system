@@ -4,12 +4,49 @@ import { revalidatePath } from "next/cache";
 import { LeaveStatus, LoanStatus, MessPlan, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
-  assertRoleAction,
+  assertTenantAction,
+  assertTenantOwnership,
   HOSTEL_STAFF_ROLES,
   LIBRARY_STAFF_ROLES,
   TRANSPORT_STAFF_ROLES,
 } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+
+export async function createHostelBlockAndRoomAction(input: {
+  blockName: string;
+  genderType: "BOYS" | "GIRLS";
+  wardenName: string;
+  roomNumber: string;
+  roomType: string;
+  capacity: number;
+  semesterFee: number;
+}) {
+  const tenant = await assertTenantAction(HOSTEL_STAFF_ROLES);
+  const block = await prisma.hostelBlock.upsert({
+    where: { universityId_name: { universityId: tenant.universityId, name: input.blockName.trim() } },
+    update: { wardenName: input.wardenName.trim() },
+    create: {
+      universityId: tenant.universityId,
+      name: input.blockName.trim(),
+      genderType: input.genderType,
+      wardenName: input.wardenName.trim(),
+      totalRooms: 1,
+    },
+  });
+
+  const room = await prisma.hostelRoom.create({
+    data: {
+      blockId: block.id,
+      roomNumber: input.roomNumber.trim(),
+      roomType: input.roomType.trim(),
+      capacity: input.capacity,
+      semesterFee: input.semesterFee,
+    },
+  });
+
+  revalidatePath("/campus");
+  return room;
+}
 
 export async function allotHostelRoomAction(input: {
   studentId: string;
@@ -17,9 +54,15 @@ export async function allotHostelRoomAction(input: {
   bedNumber: string;
   messPlan: MessPlan;
 }) {
-  const actor = await assertRoleAction(HOSTEL_STAFF_ROLES);
-  const room = await prisma.hostelRoom.findUnique({ where: { id: input.roomId } });
-  if (!room) throw new Error("Hostel room not found.");
+  const tenant = await assertTenantAction(HOSTEL_STAFF_ROLES);
+  const [room, student] = await Promise.all([
+    prisma.hostelRoom.findUnique({ where: { id: input.roomId }, include: { block: true } }),
+    prisma.student.findUnique({ where: { id: input.studentId } }),
+  ]);
+  if (!room || !student) throw new Error("Hostel room or student not found.");
+  await assertTenantOwnership(room.block.universityId, tenant.universityId, tenant.user, "Hostel.Room");
+  await assertTenantOwnership(student.universityId, tenant.universityId, tenant.user, "Hostel.Student");
+
   if (room.occupiedCount >= room.capacity) {
     throw new Error(`Room ${room.roomNumber} is at full capacity (${room.capacity}).`);
   }
@@ -48,9 +91,8 @@ export async function allotHostelRoomAction(input: {
       data: { occupiedCount: { increment: 1 } },
     });
 
-    // Sync hostel + mess fee to student's latest invoice
     const latestInvoice = await tx.feeInvoice.findFirst({
-      where: { studentId: input.studentId },
+      where: { universityId: tenant.universityId, studentId: input.studentId },
       orderBy: { createdAt: "desc" },
     });
     if (latestInvoice) {
@@ -68,9 +110,10 @@ export async function allotHostelRoomAction(input: {
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "HOSTEL_ALLOTTED",
     entityType: "HostelAllotment",
     entityId: allotment.id,
@@ -82,14 +125,45 @@ export async function allotHostelRoomAction(input: {
   return allotment;
 }
 
+export async function createTransportRouteAction(input: {
+  routeCode: string;
+  routeName: string;
+  vehicleNo: string;
+  driverName: string;
+  driverPhone: string;
+  stops: string;
+  semesterFee: number;
+}) {
+  const tenant = await assertTenantAction(TRANSPORT_STAFF_ROLES);
+  const route = await prisma.transportRoute.create({
+    data: {
+      universityId: tenant.universityId,
+      routeCode: input.routeCode.toUpperCase().trim(),
+      routeName: input.routeName.trim(),
+      vehicleNo: input.vehicleNo.toUpperCase().trim(),
+      driverName: input.driverName.trim(),
+      driverPhone: input.driverPhone.trim(),
+      stops: input.stops.trim(),
+      semesterFee: input.semesterFee,
+    },
+  });
+  revalidatePath("/campus");
+  return route;
+}
+
 export async function subscribeTransportAction(input: {
   studentId: string;
   routeId: string;
   boardingStop: string;
 }) {
-  const actor = await assertRoleAction(TRANSPORT_STAFF_ROLES);
-  const route = await prisma.transportRoute.findUnique({ where: { id: input.routeId } });
-  if (!route) throw new Error("Transport route not found.");
+  const tenant = await assertTenantAction(TRANSPORT_STAFF_ROLES);
+  const [route, student] = await Promise.all([
+    prisma.transportRoute.findUnique({ where: { id: input.routeId } }),
+    prisma.student.findUnique({ where: { id: input.studentId } }),
+  ]);
+  if (!route || !student) throw new Error("Transport route or student not found.");
+  await assertTenantOwnership(route.universityId, tenant.universityId, tenant.user, "Transport.Route");
+  await assertTenantOwnership(student.universityId, tenant.universityId, tenant.user, "Transport.Student");
 
   const sub = await prisma.$transaction(async (tx) => {
     const s = await tx.transportSubscription.create({
@@ -100,7 +174,7 @@ export async function subscribeTransportAction(input: {
       },
     });
     const latestInvoice = await tx.feeInvoice.findFirst({
-      where: { studentId: input.studentId },
+      where: { universityId: tenant.universityId, studentId: input.studentId },
       orderBy: { createdAt: "desc" },
     });
     if (latestInvoice) {
@@ -116,9 +190,10 @@ export async function subscribeTransportAction(input: {
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "TRANSPORT_SUBSCRIBED",
     entityType: "TransportSubscription",
     entityId: sub.id,
@@ -139,9 +214,10 @@ export async function addLibraryBookAction(input: {
   shelfCode: string;
   totalCopies: number;
 }) {
-  await assertRoleAction(LIBRARY_STAFF_ROLES);
+  const tenant = await assertTenantAction(LIBRARY_STAFF_ROLES);
   const book = await prisma.libraryBook.create({
     data: {
+      universityId: tenant.universityId,
       ...input,
       availableCopies: input.totalCopies,
     },
@@ -155,9 +231,16 @@ export async function issueBookAction(input: {
   studentId: string;
   days?: number;
 }) {
-  const actor = await assertRoleAction(LIBRARY_STAFF_ROLES);
-  const book = await prisma.libraryBook.findUnique({ where: { id: input.bookId } });
-  if (!book || book.availableCopies <= 0) {
+  const tenant = await assertTenantAction(LIBRARY_STAFF_ROLES);
+  const [book, student] = await Promise.all([
+    prisma.libraryBook.findUnique({ where: { id: input.bookId } }),
+    prisma.student.findUnique({ where: { id: input.studentId } }),
+  ]);
+  if (!book || !student) throw new Error("Book or student not found.");
+  await assertTenantOwnership(book.universityId, tenant.universityId, tenant.user, "Library.Book");
+  await assertTenantOwnership(student.universityId, tenant.universityId, tenant.user, "Library.Student");
+
+  if (book.availableCopies <= 0) {
     throw new Error("No available copies for circulation.");
   }
 
@@ -181,9 +264,10 @@ export async function issueBookAction(input: {
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "LIBRARY_BOOK_ISSUED",
     entityType: "BookLoan",
     entityId: loan.id,
@@ -195,11 +279,12 @@ export async function issueBookAction(input: {
 }
 
 export async function returnBookAction(loanId: string) {
-  const actor = await assertRoleAction(LIBRARY_STAFF_ROLES);
-  const loan = await prisma.bookLoan.findUnique({ where: { id: loanId } });
+  const tenant = await assertTenantAction(LIBRARY_STAFF_ROLES);
+  const loan = await prisma.bookLoan.findUnique({ where: { id: loanId }, include: { book: true } });
   if (!loan || loan.status === LoanStatus.RETURNED) {
     throw new Error("Active loan not found.");
   }
+  await assertTenantOwnership(loan.book.universityId, tenant.universityId, tenant.user, "Library.Return");
 
   const now = new Date();
   const overdueDays = Math.max(
@@ -225,7 +310,7 @@ export async function returnBookAction(loanId: string) {
 
     if (fine > 0 && !loan.fineSyncedToLedger) {
       const latestInv = await tx.feeInvoice.findFirst({
-        where: { studentId: loan.studentId },
+        where: { universityId: tenant.universityId, studentId: loan.studentId },
         orderBy: { createdAt: "desc" },
       });
       if (latestInv) {
@@ -241,9 +326,10 @@ export async function returnBookAction(loanId: string) {
   });
 
   await logAudit({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
+    universityId: tenant.universityId,
+    actorId: tenant.user.id,
+    actorEmail: tenant.user.email,
+    actorRole: tenant.user.role,
     action: "LIBRARY_BOOK_RETURNED",
     entityType: "BookLoan",
     entityId: loan.id,
@@ -255,18 +341,24 @@ export async function returnBookAction(loanId: string) {
 }
 
 export async function requestBookRenewalAction(loanId: string) {
-  const actor = await assertRoleAction([Role.STUDENT]);
+  const tenant = await assertTenantAction([Role.STUDENT]);
   await prisma.bookLoan.updateMany({
-    where: { id: loanId, studentId: actor.studentId ?? "__none__" },
+    where: {
+      id: loanId,
+      studentId: tenant.user.studentId ?? "__none__",
+      student: { universityId: tenant.universityId },
+    },
     data: { renewalRequested: true },
   });
   revalidatePath("/library");
 }
 
 export async function approveBookRenewalAction(loanId: string) {
-  await assertRoleAction(LIBRARY_STAFF_ROLES);
-  const loan = await prisma.bookLoan.findUnique({ where: { id: loanId } });
+  const tenant = await assertTenantAction(LIBRARY_STAFF_ROLES);
+  const loan = await prisma.bookLoan.findUnique({ where: { id: loanId }, include: { book: true } });
   if (!loan) throw new Error("Loan not found.");
+  await assertTenantOwnership(loan.book.universityId, tenant.universityId, tenant.user, "Library.Renewal");
+
   const newDue = new Date(loan.dueDate);
   newDue.setDate(newDue.getDate() + 14);
   await prisma.bookLoan.update({
@@ -277,11 +369,11 @@ export async function approveBookRenewalAction(loanId: string) {
 }
 
 export async function applyHostelAction(input: { preferredRoomType: string; messPlan: MessPlan }) {
-  const actor = await assertRoleAction([Role.STUDENT]);
-  if (!actor.studentId) throw new Error("Student profile missing.");
+  const tenant = await assertTenantAction([Role.STUDENT]);
+  if (!tenant.user.studentId) throw new Error("Student profile missing.");
   const app = await prisma.hostelApplication.create({
     data: {
-      studentId: actor.studentId,
+      studentId: tenant.user.studentId,
       preferredRoomType: input.preferredRoomType,
       messPlan: input.messPlan,
       status: LeaveStatus.PENDING,
@@ -299,7 +391,15 @@ export async function logHostelVisitorAction(input: {
   phone: string;
   purpose: string;
 }) {
-  await assertRoleAction(HOSTEL_STAFF_ROLES);
+  const tenant = await assertTenantAction(HOSTEL_STAFF_ROLES);
+  const [block, student] = await Promise.all([
+    prisma.hostelBlock.findUnique({ where: { id: input.blockId } }),
+    prisma.student.findUnique({ where: { id: input.studentId } }),
+  ]);
+  if (!block || !student) throw new Error("Hostel block or student not found.");
+  await assertTenantOwnership(block.universityId, tenant.universityId, tenant.user, "Hostel.VisitorBlock");
+  await assertTenantOwnership(student.universityId, tenant.universityId, tenant.user, "Hostel.VisitorStudent");
+
   const v = await prisma.hostelVisitor.create({ data: input });
   revalidatePath("/campus");
   return v;
@@ -313,7 +413,11 @@ export async function logVehicleMaintenanceAction(input: {
   odometerKm: number;
   notes?: string;
 }) {
-  await assertRoleAction(TRANSPORT_STAFF_ROLES);
+  const tenant = await assertTenantAction(TRANSPORT_STAFF_ROLES);
+  const route = await prisma.transportRoute.findUnique({ where: { id: input.routeId } });
+  if (!route) throw new Error("Route not found.");
+  await assertTenantOwnership(route.universityId, tenant.universityId, tenant.user, "Transport.Maintenance");
+
   const m = await prisma.vehicleMaintenance.create({
     data: {
       ...input,

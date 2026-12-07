@@ -1,12 +1,19 @@
-import crypto from "node:crypto";
 import { PaymentGatewayProvider } from "@prisma/client";
 import { verifyHmacTimingSafe } from "@/lib/crypto";
+
+export interface GatewayCredentials {
+  razorpayKeyId?: string | null;
+  razorpayKeySecret?: string | null;
+  stripePublishableKey?: string | null;
+  stripeSecretKey?: string | null;
+}
 
 export interface CreateOrderInput {
   amountInPaise: number;
   currency: string;
   receiptRef: string;
   notes?: Record<string, string>;
+  credentials?: GatewayCredentials;
 }
 
 export interface GatewayOrderResult {
@@ -14,142 +21,135 @@ export interface GatewayOrderResult {
   gatewayOrderId: string;
   amountInPaise: number;
   currency: string;
-  isSandbox: boolean;
   publicKey: string;
 }
 
-export interface PaymentGatewayAdapter {
-  provider: PaymentGatewayProvider;
-  createOrder(input: CreateOrderInput): Promise<GatewayOrderResult>;
-  verifySignature(payload: string, signature: string): boolean;
+function resolveRazorpayCreds(creds?: GatewayCredentials) {
+  const keyId = creds?.razorpayKeyId?.trim() || process.env.RAZORPAY_KEY_ID?.trim() || "";
+  const keySecret = creds?.razorpayKeySecret?.trim() || process.env.RAZORPAY_KEY_SECRET?.trim() || "";
+  const configured = Boolean(keyId && keySecret && !keyId.includes("sandbox_demo"));
+  return { keyId, keySecret, configured };
 }
 
-class RazorpayAdapter implements PaymentGatewayAdapter {
-  provider = PaymentGatewayProvider.RAZORPAY;
+function resolveStripeCreds(creds?: GatewayCredentials) {
+  const pubKey =
+    creds?.stripePublishableKey?.trim() || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() || "";
+  const secretKey = creds?.stripeSecretKey?.trim() || process.env.STRIPE_SECRET_KEY?.trim() || "";
+  const configured = Boolean(secretKey);
+  return { pubKey, secretKey, configured };
+}
 
-  private get keyId() {
-    return process.env.RAZORPAY_KEY_ID || "rzp_test_sandbox_demo";
-  }
-
-  private get keySecret() {
-    return process.env.RAZORPAY_KEY_SECRET || "rzp_test_sandbox_secret_key";
-  }
-
-  private isLiveConfigured() {
-    return (
-      Boolean(process.env.RAZORPAY_KEY_ID) &&
-      Boolean(process.env.RAZORPAY_KEY_SECRET) &&
-      !this.keyId.includes("sandbox_demo")
-    );
-  }
-
-  async createOrder(input: CreateOrderInput): Promise<GatewayOrderResult> {
-    if (this.isLiveConfigured()) {
-      const auth = Buffer.from(`${this.keyId}:${this.keySecret}`).toString("base64");
-      const res = await fetch("https://api.razorpay.com/v1/orders", {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${auth}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          amount: input.amountInPaise,
-          currency: input.currency,
-          receipt: input.receiptRef,
-          notes: input.notes ?? {},
-        }),
-      });
-      if (res.ok) {
-        const order = (await res.json()) as { id: string; amount: number; currency: string };
-        return {
-          provider: this.provider,
-          gatewayOrderId: order.id,
-          amountInPaise: order.amount,
-          currency: order.currency,
-          isSandbox: false,
-          publicKey: this.keyId,
-        };
-      }
-    }
-
-    const randomHex = crypto.randomBytes(6).toString("hex");
-    return {
-      provider: this.provider,
-      gatewayOrderId: `order_rzp_${randomHex}`,
-      amountInPaise: input.amountInPaise,
-      currency: input.currency,
-      isSandbox: true,
-      publicKey: this.keyId,
-    };
-  }
-
-  verifySignature(payload: string, signature: string): boolean {
-    return verifyHmacTimingSafe(payload, signature, this.keySecret);
-  }
-
-  computeSandboxCheckoutSignature(orderId: string, paymentId: string): string {
-    return crypto
-      .createHmac("sha256", this.keySecret)
-      .update(`${orderId}|${paymentId}`)
-      .digest("hex");
+export class PaymentConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentConfigurationError";
   }
 }
 
-class StripeCompatibleAdapter implements PaymentGatewayAdapter {
-  provider = PaymentGatewayProvider.STRIPE;
+export const razorpayAdapter = {
+  provider: PaymentGatewayProvider.RAZORPAY,
 
-  private get secretKey() {
-    return process.env.STRIPE_SECRET_KEY || "sk_test_sandbox_secret";
-  }
+  isConfigured(creds?: GatewayCredentials): boolean {
+    return resolveRazorpayCreds(creds).configured;
+  },
 
   async createOrder(input: CreateOrderInput): Promise<GatewayOrderResult> {
-    if (process.env.STRIPE_SECRET_KEY) {
-      const body = new URLSearchParams({
-        amount: String(input.amountInPaise),
-        currency: input.currency.toLowerCase(),
-        "metadata[receipt]": input.receiptRef,
-      });
-      const res = await fetch("https://api.stripe.com/v1/payment_intents", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.secretKey}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: body.toString(),
-      });
-      if (res.ok) {
-        const intent = (await res.json()) as { id: string; amount: number; currency: string };
-        return {
-          provider: this.provider,
-          gatewayOrderId: intent.id,
-          amountInPaise: intent.amount,
-          currency: intent.currency.toUpperCase(),
-          isSandbox: false,
-          publicKey: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || "pk_test_sandbox",
-        };
-      }
+    const { keyId, keySecret, configured } = resolveRazorpayCreds(input.credentials);
+    if (!configured) {
+      throw new PaymentConfigurationError(
+        "Razorpay merchant credentials are not configured for this university. Configure Razorpay keys in University Settings or use verified offline DD/NEFT/Cash payment via the Accounts Officer."
+      );
     }
 
+    const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+    const res = await fetch("https://api.razorpay.com/v1/orders", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        amount: input.amountInPaise,
+        currency: input.currency,
+        receipt: input.receiptRef,
+        notes: input.notes ?? {},
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Razorpay order creation failed: ${errText}`);
+    }
+
+    const order = (await res.json()) as { id: string; amount: number; currency: string };
     return {
       provider: this.provider,
-      gatewayOrderId: `pi_stripe_${crypto.randomBytes(6).toString("hex")}`,
-      amountInPaise: input.amountInPaise,
-      currency: input.currency,
-      isSandbox: true,
-      publicKey: "pk_test_sandbox",
+      gatewayOrderId: order.id,
+      amountInPaise: order.amount,
+      currency: order.currency,
+      publicKey: keyId,
     };
-  }
+  },
 
-  verifySignature(payload: string, signatureHeader: string): boolean {
-    const secret = process.env.STRIPE_WEBHOOK_SECRET || this.secretKey;
+  verifySignature(payload: string, signature: string, creds?: GatewayCredentials): boolean {
+    const { keySecret, configured } = resolveRazorpayCreds(creds);
+    if (!configured) return false;
+    return verifyHmacTimingSafe(payload, signature, keySecret);
+  },
+};
+
+export const stripeAdapter = {
+  provider: PaymentGatewayProvider.STRIPE,
+
+  isConfigured(creds?: GatewayCredentials): boolean {
+    return resolveStripeCreds(creds).configured;
+  },
+
+  async createOrder(input: CreateOrderInput): Promise<GatewayOrderResult> {
+    const { pubKey, secretKey, configured } = resolveStripeCreds(input.credentials);
+    if (!configured) {
+      throw new PaymentConfigurationError(
+        "Stripe secret key is not configured for this university. Configure Stripe keys in University Settings or use verified offline DD/NEFT/Cash payment via the Accounts Officer."
+      );
+    }
+
+    const body = new URLSearchParams({
+      amount: String(input.amountInPaise),
+      currency: input.currency.toLowerCase(),
+      "metadata[receipt]": input.receiptRef,
+    });
+    const res = await fetch("https://api.stripe.com/v1/payment_intents", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Stripe PaymentIntent creation failed: ${errText}`);
+    }
+
+    const intent = (await res.json()) as { id: string; amount: number; currency: string };
+    return {
+      provider: this.provider,
+      gatewayOrderId: intent.id,
+      amountInPaise: intent.amount,
+      currency: intent.currency.toUpperCase(),
+      publicKey: pubKey,
+    };
+  },
+
+  verifySignature(payload: string, signatureHeader: string, creds?: GatewayCredentials): boolean {
+    const secret = process.env.STRIPE_WEBHOOK_SECRET || resolveStripeCreds(creds).secretKey;
+    if (!secret) return false;
     return verifyHmacTimingSafe(payload, signatureHeader, secret);
-  }
-}
+  },
+};
 
-export const razorpayAdapter = new RazorpayAdapter();
-export const stripeAdapter = new StripeCompatibleAdapter();
-
-export function getPaymentAdapter(provider?: string): PaymentGatewayAdapter {
+export function getPaymentAdapter(provider?: string) {
   if (provider?.toUpperCase() === "STRIPE") {
     return stripeAdapter;
   }

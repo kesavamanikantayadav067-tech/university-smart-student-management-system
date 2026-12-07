@@ -6,6 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
+import { validateStrongPassword } from "@/lib/security";
 
 const profileSchema = z.object({
   name: z.string().min(2),
@@ -27,9 +28,8 @@ export async function changePasswordAction(input: {
   newPassword: string;
 }) {
   const sessionUser = await requireUser();
-  if (input.newPassword.length < 6) {
-    throw new Error("New password must be at least 6 characters.");
-  }
+  const err = validateStrongPassword(input.newPassword);
+  if (err) throw new Error(err);
 
   const dbUser = await prisma.user.findUnique({ where: { id: sessionUser.id } });
   if (!dbUser) throw new Error("User not found.");
@@ -37,13 +37,14 @@ export async function changePasswordAction(input: {
   const ok = await bcrypt.compare(input.currentPassword, dbUser.passwordHash);
   if (!ok) throw new Error("Current password is incorrect.");
 
-  const passwordHash = await bcrypt.hash(input.newPassword, 10);
+  const passwordHash = await bcrypt.hash(input.newPassword, 12);
   await prisma.user.update({
     where: { id: dbUser.id },
     data: { passwordHash },
   });
 
   await logAudit({
+    universityId: sessionUser.universityId,
     actorId: sessionUser.id,
     actorEmail: sessionUser.email,
     actorRole: sessionUser.role,
@@ -63,6 +64,7 @@ export async function toggleTwoFactorAction(enabled: boolean) {
     data: { twoFactorEnabled: enabled },
   });
   await logAudit({
+    universityId: sessionUser.universityId,
     actorId: sessionUser.id,
     actorEmail: sessionUser.email,
     actorRole: sessionUser.role,

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { History, KeyRound, ShieldCheck, User } from "lucide-react";
 import {
@@ -24,6 +25,7 @@ export function ProfileClient({
     email: string;
     phone: string;
     roleLabel: string;
+    universityCode: string | null;
     twoFactorEnabled: boolean;
   };
   loginHistory: { id: string; email: string; status: string; createdAt: string }[];
@@ -36,18 +38,29 @@ export function ProfileClient({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">My Profile &amp; Account Security</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage personal details, password rotation, 2FA Email-OTP &amp; session login history
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">My Profile &amp; Account Security</h1>
+          <p className="text-sm text-muted-foreground">
+            Manage personal details, strong password rotation, 2FA Email-OTP &amp; session login history
+          </p>
+        </div>
+        {user.universityCode && (
+          <Button asChild size="sm" variant="outline">
+            <Link href="/grievances">DPDP Data Privacy Requests &rarr;</Link>
+          </Button>
+        )}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2"><User className="h-4 w-4 text-primary" /> Profile Information</CardTitle>
-            <CardDescription>Role: {user.roleLabel}</CardDescription>
+            <CardTitle className="text-base flex items-center gap-2">
+              <User className="h-4 w-4 text-primary" /> Profile Information
+            </CardTitle>
+            <CardDescription>
+              Role: {user.roleLabel} {user.universityCode ? `• University: ${user.universityCode}` : "• Platform Root"}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form
@@ -58,17 +71,30 @@ export function ProfileClient({
               }}
               className="space-y-3"
             >
-              <div><Label>Email</Label><Input disabled value={user.email} className="font-mono" /></div>
-              <div><Label>Full Name</Label><Input required value={name} onChange={(e) => setName(e.target.value)} /></div>
-              <div><Label>Phone</Label><Input value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
-              <Button type="submit" size="sm">Save Profile</Button>
+              <div>
+                <Label>Email</Label>
+                <Input disabled value={user.email} className="font-mono" />
+              </div>
+              <div>
+                <Label>Full Name</Label>
+                <Input required value={name} onChange={(e) => setName(e.target.value)} />
+              </div>
+              <div>
+                <Label>Phone</Label>
+                <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
+              </div>
+              <Button type="submit" size="sm">
+                Save Profile
+              </Button>
             </form>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2"><KeyRound className="h-4 w-4 text-primary" /> Password &amp; 2FA Security</CardTitle>
+            <CardTitle className="text-base flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-primary" /> Password &amp; 2FA Security
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="flex items-center justify-between rounded-lg border border-border p-3 bg-muted/30">
@@ -106,9 +132,17 @@ export function ProfileClient({
               }}
               className="space-y-2.5"
             >
-              <div><Label>Current Password</Label><Input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div>
-              <div><Label>New Password (min 6 chars)</Label><Input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div>
-              <Button type="submit" size="sm" variant="outline">Update Password</Button>
+              <div>
+                <Label>Current Password</Label>
+                <Input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
+              </div>
+              <div>
+                <Label>New Strong Password (8+ chars, upper, lower, number, symbol)</Label>
+                <Input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+              </div>
+              <Button type="submit" size="sm" variant="outline">
+                Update Password
+              </Button>
             </form>
           </CardContent>
         </Card>
@@ -116,7 +150,9 @@ export function ProfileClient({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><History className="h-4 w-4 text-primary" /> Recent Login History</CardTitle>
+          <CardTitle className="text-base flex items-center gap-2">
+            <History className="h-4 w-4 text-primary" /> Recent Login History
+          </CardTitle>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-xs">
@@ -124,18 +160,16 @@ export function ProfileClient({
               <tr>
                 <th className="px-4 py-2.5 text-left">Timestamp</th>
                 <th className="px-4 py-2.5 text-left">Email</th>
-                <th className="px-4 py-2.5 text-right">Status</th>
+                <th className="px-4 py-2.5 text-left">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {loginHistory.map((h) => (
                 <tr key={h.id}>
-                  <td className="px-4 py-2.5 font-mono text-muted-foreground">{formatDateTime(h.createdAt)}</td>
+                  <td className="px-4 py-2.5 font-mono">{formatDateTime(h.createdAt)}</td>
                   <td className="px-4 py-2.5 font-mono">{h.email}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    <Badge variant={h.status === "SUCCESS" ? "success" : h.status === "FAILED" ? "destructive" : "warning"}>
-                      {h.status}
-                    </Badge>
+                  <td className="px-4 py-2.5">
+                    <Badge variant={h.status === "SUCCESS" ? "success" : "warning"}>{h.status}</Badge>
                   </td>
                 </tr>
               ))}

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowLeft, CheckCircle2, GraduationCap, Search } from "lucide-react";
 import { CategoryQuota } from "@prisma/client";
@@ -11,7 +12,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export default function ApplyPage() {
+function ApplyInner() {
+  const searchParams = useSearchParams();
+  const initialUni = searchParams.get("uni") || "";
+
+  const [universities, setUniversities] = React.useState<{ id: string; name: string; code: string }[]>([]);
   const [programs, setPrograms] = React.useState<{ id: string; name: string; code: string }[]>([]);
   const [submittedNo, setSubmittedNo] = React.useState<string | null>(null);
   const [trackNo, setTrackNo] = React.useState("");
@@ -19,35 +24,65 @@ export default function ApplyPage() {
     applicationNo: string;
     applicantName: string;
     status: string;
-    previousScorePct: number;
+    universityName: string;
     remarks: string | null;
   } | null>(null);
 
   const [form, setForm] = React.useState({
+    universityCode: initialUni.toUpperCase(),
     applicantName: "",
     email: "",
-    phone: "+919845001234",
-    dateOfBirth: "2007-06-15",
+    phone: "",
+    dateOfBirth: "2007-01-01",
     gender: "Female",
     categoryQuota: CategoryQuota.GENERAL as CategoryQuota,
     programId: "",
     previousSchool: "",
-    previousScorePct: 92.5,
+    previousScorePct: 85,
     guardianName: "",
-    guardianPhone: "+919845005678",
+    guardianPhone: "",
     guardianEmail: "",
+    consentAccepted: true,
   });
 
-  React.useEffect(() => {
-    fetch("/api/admissions/apply")
+  const loadProgramsForUni = (uniCode: string) => {
+    const qs = uniCode ? `?uni=${encodeURIComponent(uniCode)}` : "";
+    fetch(`/api/admissions/apply${qs}`)
       .then((r) => r.json())
       .then((d) => {
+        if (d.universities) setUniversities(d.universities);
         const list = d.programs || [];
         setPrograms(list);
-        if (list[0]) setForm((f) => ({ ...f, programId: list[0].id }));
+        setForm((f) => ({
+          ...f,
+          universityCode: d.selectedUniversityCode || f.universityCode,
+          programId: list[0]?.id ?? "",
+        }));
       })
       .catch(() => {});
-  }, []);
+  };
+
+  React.useEffect(() => {
+    let active = true;
+    const qs = initialUni ? `?uni=${encodeURIComponent(initialUni)}` : "";
+    fetch(`/api/admissions/apply${qs}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!active) return;
+        if (d.universities) setUniversities(d.universities);
+        const list = d.programs || [];
+        setPrograms(list);
+        setForm((f) => ({
+          ...f,
+          universityCode: d.selectedUniversityCode || f.universityCode,
+          programId: list[0]?.id ?? "",
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialUni]);
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,12 +121,12 @@ export default function ApplyPage() {
               <GraduationCap className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="text-xl font-bold">Vanguard University Online Admissions 2026–27</h1>
-              <p className="text-xs text-muted-foreground">Submit application &amp; track merit status</p>
+              <h1 className="text-xl font-bold">Multi-University Online Admissions Portal</h1>
+              <p className="text-xs text-muted-foreground">Select an active university, submit application &amp; track status</p>
             </div>
           </div>
           <Link href="/login" className="text-xs text-primary hover:underline inline-flex items-center gap-1">
-            <ArrowLeft className="h-3.5 w-3.5" /> Portal Login
+            <ArrowLeft className="h-3.5 w-3.5" /> Portal Sign In
           </Link>
         </div>
 
@@ -99,25 +134,50 @@ export default function ApplyPage() {
           <Card className="lg:col-span-8">
             <CardHeader>
               <CardTitle>Online Admission Application Form</CardTitle>
-              <CardDescription>Apply directly to UG &amp; PG degree programs</CardDescription>
+              <CardDescription>Apply directly to an active university program</CardDescription>
             </CardHeader>
             <CardContent>
-              {submittedNo ? (
+              {universities.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">
+                  No active universities with open admission programs yet.
+                </p>
+              ) : submittedNo ? (
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-6 text-center space-y-3">
                   <CheckCircle2 className="h-10 w-10 text-emerald-600 mx-auto" />
                   <h3 className="font-bold text-lg">Application Submitted!</h3>
-                  <p className="text-sm">Your Application Tracking Number is <strong className="font-mono text-primary">{submittedNo}</strong>.</p>
-                  <Button variant="outline" size="sm" onClick={() => setSubmittedNo(null)}>Submit Another</Button>
+                  <p className="text-sm">
+                    Your Application Tracking Number is <strong className="font-mono text-primary">{submittedNo}</strong>.
+                  </p>
+                  <Button variant="outline" size="sm" onClick={() => setSubmittedNo(null)}>
+                    Submit Another
+                  </Button>
                 </div>
               ) : (
                 <form onSubmit={handleApply} className="grid gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <Label>Target University</Label>
+                    <select
+                      className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                      value={form.universityCode}
+                      onChange={(e) => {
+                        setForm({ ...form, universityCode: e.target.value });
+                        loadProgramsForUni(e.target.value);
+                      }}
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.code}>
+                          {u.code} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <div><Label>Applicant Full Name</Label><Input required value={form.applicantName} onChange={(e) => setForm({ ...form, applicantName: e.target.value })} /></div>
                   <div><Label>Email</Label><Input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
                   <div><Label>Phone</Label><Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
                   <div><Label>Date of Birth</Label><Input type="date" required value={form.dateOfBirth} onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })} /></div>
                   <div>
                     <Label>Program Preference</Label>
-                    <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={form.programId} onChange={(e) => setForm({ ...form, programId: e.target.value })}>
+                    <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" required value={form.programId} onChange={(e) => setForm({ ...form, programId: e.target.value })}>
                       {programs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                   </div>
@@ -132,7 +192,7 @@ export default function ApplyPage() {
                   <div><Label>Guardian Name</Label><Input required value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} /></div>
                   <div><Label>Guardian Phone</Label><Input required value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} /></div>
                   <div className="sm:col-span-2"><Label>Guardian Email</Label><Input type="email" required value={form.guardianEmail} onChange={(e) => setForm({ ...form, guardianEmail: e.target.value })} /></div>
-                  <div className="sm:col-span-2 pt-2"><Button type="submit" className="w-full">Submit Application</Button></div>
+                  <div className="sm:col-span-2 pt-2"><Button type="submit" className="w-full" disabled={!form.programId}>Submit Application</Button></div>
                 </form>
               )}
             </CardContent>
@@ -141,11 +201,11 @@ export default function ApplyPage() {
           <Card className="lg:col-span-4 h-fit">
             <CardHeader>
               <CardTitle className="text-base">Track Application Status</CardTitle>
-              <CardDescription>Try seeded ID: APP-2026-001</CardDescription>
+              <CardDescription>Enter your assigned Application Number</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <form onSubmit={handleTrack} className="flex gap-2">
-                <Input value={trackNo} onChange={(e) => setTrackNo(e.target.value)} placeholder="APP-2026-001" className="font-mono" />
+                <Input value={trackNo} onChange={(e) => setTrackNo(e.target.value)} placeholder="APP-..." className="font-mono" />
                 <Button type="submit" size="icon"><Search className="h-4 w-4" /></Button>
               </form>
               {tracked && (
@@ -155,7 +215,7 @@ export default function ApplyPage() {
                     <Badge variant="info">{tracked.status}</Badge>
                   </div>
                   <p className="font-semibold text-sm">{tracked.applicantName}</p>
-                  <p>Score: <span className="font-mono">{tracked.previousScorePct}%</span></p>
+                  <p className="text-muted-foreground">{tracked.universityName}</p>
                   {tracked.remarks && <p className="text-muted-foreground">{tracked.remarks}</p>}
                 </div>
               )}
@@ -164,5 +224,13 @@ export default function ApplyPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ApplyPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ApplyInner />
+    </React.Suspense>
   );
 }

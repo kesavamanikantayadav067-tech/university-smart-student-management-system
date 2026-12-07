@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildHallTicketPdf } from "@/lib/pdf";
 import { formatDate } from "@/lib/utils";
+import { assertTenantOwnership, resolveAuthorizedTenant } from "@/lib/rbac";
 
 export async function GET(
   req: NextRequest,
@@ -12,6 +13,10 @@ export async function GET(
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const tenant = await resolveAuthorizedTenant(session.user);
+  if (!tenant) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const { studentId } = await params;
   if (session.user.role === "STUDENT" && session.user.studentId !== studentId) {
@@ -19,9 +24,10 @@ export async function GET(
   }
 
   const hallTicket = await prisma.hallTicket.findFirst({
-    where: { studentId },
+    where: { studentId, universityId: tenant.universityId },
     orderBy: { issuedAt: "desc" },
     include: {
+      university: { select: { name: true, logoUrl: true } },
       semester: {
         include: {
           examSchedules: {
@@ -42,6 +48,7 @@ export async function GET(
   if (!hallTicket) {
     return NextResponse.json({ error: "Hall ticket not found" }, { status: 404 });
   }
+  await assertTenantOwnership(hallTicket.universityId, tenant.universityId, session.user, "HallTicket.PDF");
 
   if (!hallTicket.isEligible && !hallTicket.registrarExempted) {
     return NextResponse.json(
@@ -51,9 +58,12 @@ export async function GET(
   }
 
   const origin = req.nextUrl.origin;
-  const verifyUrl = `${origin}/verify/student/${hallTicket.student.enrollmentNo}?sig=${hallTicket.student.qrSignature}`;
+  const verifyUrl = `${origin}/verify/student/${encodeURIComponent(hallTicket.student.enrollmentNo)}?sig=${hallTicket.student.qrSignature}`;
 
   const pdfBytes = await buildHallTicketPdf({
+    universityName: hallTicket.university.name,
+    universityLogoUrl: hallTicket.university.logoUrl,
+    studentPhotoUrl: hallTicket.student.photoUrl,
     ticketNumber: hallTicket.ticketNumber,
     studentName: hallTicket.student.user.name,
     enrollmentNo: hallTicket.student.enrollmentNo,

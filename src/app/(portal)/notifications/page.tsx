@@ -1,13 +1,14 @@
-import { EXECUTIVE_ADMIN_ROLES, requireRole } from "@/lib/rbac";
+import { requireTenantContext, UNIVERSITY_ADMIN_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { NotificationsClient } from "@/components/notifications/notifications-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function NotificationsPage() {
-  await requireRole(EXECUTIVE_ADMIN_ROLES);
+  const { universityId } = await requireTenantContext(UNIVERSITY_ADMIN_ROLES);
 
   const logs = await prisma.notificationLog.findMany({
+    where: { universityId },
     orderBy: { createdAt: "desc" },
     take: 60,
   });

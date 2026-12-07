@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { requireUser } from "@/lib/rbac";
+import { ADMISSION_STAFF_ROLES, requireTenantContext } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { calculateAttendanceStats } from "@/lib/utils";
 import { StudentProfileTabs } from "@/components/students/student-profile-tabs";
@@ -11,16 +11,17 @@ export default async function StudentProfilePage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const user = await requireUser();
+  const { user, universityId } = await requireTenantContext();
   const { id } = await params;
 
   if (user.role === "STUDENT" && user.studentId !== id) {
     redirect(user.studentId ? `/students/${user.studentId}` : "/dashboard");
   }
 
-  const student = await prisma.student.findUnique({
-    where: { id },
+  const student = await prisma.student.findFirst({
+    where: { id, universityId },
     include: {
+      university: { select: { name: true, shortName: true, code: true, logoUrl: true } },
       user: { select: { name: true, email: true } },
       program: { include: { department: true } },
       batch: true,
@@ -36,21 +37,32 @@ export default async function StudentProfilePage({
       },
       bookLoans: { where: { status: { in: ["ISSUED", "OVERDUE"] } } },
       uploadedFiles: { orderBy: { createdAt: "desc" } },
+      recordHistories: { orderBy: { createdAt: "desc" }, take: 25 },
     },
   });
 
   if (!student) notFound();
 
+  if (user.role === "PARENT" && student.parentId !== user.parentId) {
+    redirect("/parent");
+  }
+
   const attStats = calculateAttendanceStats(student.attendances);
+  const canManage = ADMISSION_STAFF_ROLES.includes(user.role);
+  const canUploadPhoto = canManage || (user.role === "STUDENT" && user.studentId === student.id);
 
   return (
     <StudentProfileTabs
-      canEditDocs={["SUPER_ADMIN", "COLLEGE_ADMIN", "PRINCIPAL"].includes(user.role)}
+      canEditDocs={canManage}
+      canUploadPhoto={canUploadPhoto}
       student={{
         id: student.id,
         name: student.user.name,
         email: student.user.email,
         phone: student.phone,
+        photoUrl: student.photoUrl,
+        universityName: student.university.shortName,
+        universityLogoUrl: student.university.logoUrl,
         enrollmentNo: student.enrollmentNo,
         apaarAbcId: student.apaarAbcId,
         rollNumber: student.rollNumber,
@@ -98,6 +110,12 @@ export default async function StudentProfilePage({
           originalName: f.originalName,
           category: f.category,
           createdAt: f.createdAt.toISOString(),
+        })),
+        histories: student.recordHistories.map((h) => ({
+          id: h.id,
+          eventType: h.eventType,
+          summary: h.summary,
+          createdAt: h.createdAt.toISOString(),
         })),
       }}
     />

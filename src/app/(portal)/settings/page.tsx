@@ -1,26 +1,58 @@
-import { EXECUTIVE_ADMIN_ROLES, requireRole } from "@/lib/rbac";
+import { requireTenantContext, UNIVERSITY_ADMIN_ROLES } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { SettingsClient } from "@/components/settings/settings-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  await requireRole(EXECUTIVE_ADMIN_ROLES);
+  const { universityId } = await requireTenantContext(UNIVERSITY_ADMIN_ROLES);
 
-  const settings = await prisma.institutionSetting.findUnique({ where: { key: "DEFAULT" } });
+  const [uni, supportTickets] = await Promise.all([
+    prisma.university.findUniqueOrThrow({ where: { id: universityId } }),
+    prisma.supportRequest.findMany({
+      where: { universityId },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+    }),
+  ]);
 
   return (
     <SettingsClient
+      universityCode={uni.code}
+      universitySlug={uni.slug}
       initial={{
-        institutionName: settings?.institutionName ?? "Vanguard Institute of Technology & Management",
-        shortName: settings?.shortName ?? "Vanguard University",
-        address: settings?.address ?? "Sector 14, Knowledge Corridor, Bengaluru 560103",
-        contactEmail: settings?.contactEmail ?? "registrar@vanguard.edu.in",
-        contactPhone: settings?.contactPhone ?? "+91-80-4100-2026",
-        academicYearLabel: settings?.academicYearLabel ?? "2026-2027",
-        minAttendancePct: settings?.minAttendancePct ?? 75,
-        notificationsEnabled: settings?.notificationsEnabled ?? true,
+        institutionName: uni.name,
+        shortName: uni.shortName,
+        address: uni.address,
+        city: uni.city,
+        state: uni.state,
+        website: uni.website,
+        registrarName: uni.registrarName,
+        accreditation: uni.accreditation,
+        contactEmail: uni.email,
+        contactPhone: uni.phone,
+        academicYearLabel: uni.academicYearLabel,
+        minAttendancePct: uni.minAttendancePct,
+        notificationsEnabled: uni.notificationsEnabled,
+        primaryColor: uni.primaryColor,
+        secondaryColor: uni.secondaryColor,
+        logoUrl: uni.logoUrl,
+        headerImageUrl: uni.headerImageUrl,
+        razorpayKeyId: uni.razorpayKeyId || "",
+        stripePublishableKey: uni.stripePublishableKey || "",
+        hasRazorpaySecret: Boolean(uni.razorpayKeySecret),
+        hasStripeSecret: Boolean(uni.stripeSecretKey),
       }}
+      supportTickets={supportTickets.map((s) => ({
+        id: s.id,
+        ticketNumber: s.ticketNumber,
+        category: s.category,
+        priority: s.priority,
+        subject: s.subject,
+        status: s.status,
+        resolution: s.resolution,
+        createdAt: s.createdAt.toISOString(),
+      }))}
     />
   );
 }
